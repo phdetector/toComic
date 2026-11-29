@@ -183,4 +183,50 @@ class SnapshotCodecTest {
         assertEquals(1, roundTripped.customBooths.size)
         assertTrue(roundTripped.states.getValue("NZ-12-6").planned)
     }
+
+    private val legacyImportNote =
+        "活动: CP32-二期\n社团: 百川社\n入场: 2026-05-04\n来源: https://www.allcpp.cn/d/281927.do"
+
+    // 旧版 CPP 导入把活动名/入场时间写进了备注，要清掉，社团与来源保留
+    @Test
+    fun stripLegacyImportNoteRemovesEventAndTime() {
+        assertEquals(
+            "社团: 百川社\n来源: https://www.allcpp.cn/d/281927.do",
+            SnapshotCodec.stripLegacyImportNote(legacyImportNote)
+        )
+    }
+
+    @Test
+    fun stripLegacyImportNoteIsIdempotent() {
+        val once = SnapshotCodec.stripLegacyImportNote(legacyImportNote)
+        assertEquals(once, SnapshotCodec.stripLegacyImportNote(once))
+    }
+
+    // 手写备注（没有 CPP 来源链接）一律不动，哪怕是「活动:」开头
+    @Test
+    fun stripLegacyImportNoteLeavesHandWrittenNotesAlone() {
+        val mine = "活动: 自建活动\n门口集合"
+        assertEquals(mine, SnapshotCodec.stripLegacyImportNote(mine))
+    }
+
+    // normalize 是加载/保存都会跑的挂点，存量数据要在这里被清理
+    @Test
+    fun normalizeMigratesLegacyImportNotes() {
+        val snapshot = TripSnapshot(
+            states = mapOf("c1" to state(note = legacyImportNote)),
+            customBooths = listOf(
+                CustomBooth("c1", "叁", "叁A11", "某展品", note = legacyImportNote)
+            )
+        )
+
+        val normalized = SnapshotCodec.normalize(snapshot)
+        val boothNote = normalized.customBooths.first().note
+        val stateNote = normalized.states.getValue("c1").note
+
+        assertFalse("展台备注里的活动名要清掉", boothNote.contains("活动:"))
+        assertFalse("展台备注里的入场时间要清掉", boothNote.contains("入场:"))
+        assertTrue(boothNote.contains("社团: 百川社"))
+        assertFalse("状态里的同名备注也要清", stateNote.contains("活动:"))
+        assertTrue(stateNote.contains("社团: 百川社"))
+    }
 }

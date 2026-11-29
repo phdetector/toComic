@@ -53,6 +53,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -1849,7 +1850,7 @@ private fun TripAppScreen(
                 updateState(booth.id) { state -> state.copy(completed = !state.completed) }
             },
             onSave = { booth, name, note, startTime, endTime ->
-                val cleanName = store.normalizePunctuation(name).trim()
+                val cleanName = store.normalizePunctuation(name).trim().take(16)
                 val cleanNote = store.normalizePunctuation(note)
                 val customIndex = customBooths.indexOfFirst { it.id == booth.id }
                 if (customIndex >= 0) {
@@ -2500,11 +2501,17 @@ private fun BoothCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Capsule(text = item.displayCode, color = MaterialTheme.colorScheme.primary, onClick = null)
+                // 编号限宽，否则 CPP 那种长编号会把展台名挤到几乎没有宽度
+                Capsule(
+                    text = item.displayCode,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.widthIn(max = 110.dp),
+                    onClick = null
+                )
                 if (editing) {
                     OutlinedTextField(
                         value = name,
-                        onValueChange = { name = sanitizeLength(it, 100) },
+                        onValueChange = { name = sanitizeLength(it, 16) },
                         modifier = Modifier.weight(1f),
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp)
@@ -2515,7 +2522,8 @@ private fun BoothCard(
                         modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
+                        // 单行 + 省略号：名字再长也不会把这一行撑破
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -2535,6 +2543,27 @@ private fun BoothCard(
                           tint = if (item.state.completed) Color(0xFF0D3B54) else MaterialTheme.colorScheme.onSurfaceVariant
                       )
                   }
+                FilledTonalIconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onTogglePlan()
+                    },
+                    modifier = Modifier.pressScale(),
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = if (item.state.planned) FavoriteRed.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant
+                    )
+                ) {
+                    Icon(
+                        painterResource(if (item.state.planned) R.drawable.ic_heart_filled else R.drawable.ic_heart),
+                        contentDescription = if (item.state.planned) "取消收藏" else "收藏",
+                        tint = heartColor,
+                        modifier = Modifier.graphicsLayer {
+                            scaleX = heartScale.value
+                            scaleY = heartScale.value
+                        }
+                    )
+                }
+                // 编辑/保存放在这一行的最右侧
                 IconButton(
                     onClick = {
                         if (editing) {
@@ -2563,26 +2592,6 @@ private fun BoothCard(
                     modifier = Modifier.pressScale()
                 ) {
                     Icon(painterResource(if (editing) R.drawable.ic_save else R.drawable.ic_edit), contentDescription = if (editing) "保存" else "编辑")
-                }
-                FilledTonalIconButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onTogglePlan()
-                    },
-                    modifier = Modifier.pressScale(),
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = if (item.state.planned) FavoriteRed.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant
-                    )
-                ) {
-                    Icon(
-                        painterResource(if (item.state.planned) R.drawable.ic_heart_filled else R.drawable.ic_heart),
-                        contentDescription = if (item.state.planned) "取消收藏" else "收藏",
-                        tint = heartColor,
-                        modifier = Modifier.graphicsLayer {
-                            scaleX = heartScale.value
-                            scaleY = heartScale.value
-                        }
-                    )
                 }
             }
             Row(

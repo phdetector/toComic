@@ -334,6 +334,24 @@ object SnapshotCodec {
 
     // ---------- 归一化 ----------
 
+    /**
+     * 清理旧版 CPP 导入写进备注的活动名与入场时间。
+     *
+     * 只处理带 CPP 来源链接的备注（说明是导入生成的），用户手写的备注一律原样返回。
+     * 幂等：清理过的内容再调用结果不变。
+     */
+    fun stripLegacyImportNote(note: String): String {
+        if (note.isBlank() || !note.contains(CPP_SOURCE_MARK)) return note
+        return note.split('\n')
+            .filterNot { line ->
+                val trimmed = line.trim()
+                trimmed.startsWith("活动:") || trimmed.startsWith("入场:")
+            }
+            .joinToString("\n")
+    }
+
+    private const val CPP_SOURCE_MARK = "来源: https://www.allcpp.cn/"
+
     fun normalize(snapshot: TripSnapshot): TripSnapshot {
         val normalizedStates = normalizeStateKeys(snapshot.states).toMutableMap()
         val normalizedCustomBooths = snapshot.customBooths.map { booth ->
@@ -345,7 +363,7 @@ object SnapshotCodec {
                 hallId = hallId,
                 boothCode = boothCode,
                 name = name,
-                note = normalizePunctuation(booth.note)
+                note = stripLegacyImportNote(normalizePunctuation(booth.note))
             )
         }.filter { it.hallId.isNotBlank() && it.boothCode.isNotBlank() && it.name.isNotBlank() }
             .distinctBy { it.id }
@@ -381,7 +399,7 @@ object SnapshotCodec {
             val normalizedId = normalizeStateId(id)
             if (normalizedId == id || normalizedId !in result) {
                 result[normalizedId] = state.copy(
-                    note = normalizePunctuation(state.note),
+                    note = stripLegacyImportNote(normalizePunctuation(state.note)),
                     customName = state.customName?.let(::normalizePunctuation)
                 )
             }
