@@ -1,16 +1,20 @@
 const http = require('http')
 const fs = require('fs')
 const path = require('path')
-const { randomUUID, createHmac, scryptSync, timingSafeEqual, createHash, randomBytes } = require('node:crypto')
+const { randomUUID, randomInt, createHmac, scryptSync, timingSafeEqual, createHash, randomBytes } = require('node:crypto')
 const { DatabaseSync } = require('node:sqlite')
 
-const DATA_DIR = '/var/lib/tocomic-suggestions'
+const DATA_DIR = process.env.TOCOMIC_DATA_DIR || '/var/lib/tocomic-suggestions'
 const DATA_FILE = path.join(DATA_DIR, 'suggestions.jsonl')
 const DB_FILE = path.join(DATA_DIR, 'suggestions.db')
 const CLIENT_SECRETS_FILE = path.join(DATA_DIR, 'client-secrets.jsonl')
 const MAX_TITLE = 200
 const MAX_CONTENT = 5000
 const MAX_BODY = 64 * 1024
+// 活动云同步：单个活动与每台设备（clientId）的配额上限
+const MAX_SYNC_BODY = 8 * 1024 * 1024
+const MAX_ACTIVITY_BYTES = 8 * 1024 * 1024
+const QUOTA_BYTES = 50 * 1024 * 1024
 const RATE_WINDOW_MS = 10 * 60 * 1000
 const RATE_LIMIT = 10
 const requestTimes = new Map()
@@ -212,6 +216,32 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_suggestions_client ON suggestions(clientId);
 `)
 
+db.exec(`
+  CREATE TABLE IF NOT EXISTS activities (
+    activityId TEXT PRIMARY KEY,
+    ownerClientId TEXT NOT NULL,
+    title TEXT DEFAULT '',
+    subtitle TEXT DEFAULT '',
+    year TEXT DEFAULT '',
+    note TEXT DEFAULT '',
+    snapshot TEXT NOT NULL,
+    sizeBytes INTEGER NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1,
+    shared INTEGER NOT NULL DEFAULT 1,
+    createdAt INTEGER NOT NULL,
+    updatedAt INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS activity_members (
+    activityId TEXT NOT NULL,
+    clientId TEXT NOT NULL,
+    joinedAt INTEGER NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (activityId, clientId)
+  );
+  CREATE INDEX IF NOT EXISTS idx_activities_owner ON activities(ownerClientId);
+  CREATE INDEX IF NOT EXISTS idx_members_client ON activity_members(clientId);
+`)
+
 function migrateLegacyJsonl() {
   let raw = ''
   try {
@@ -282,7 +312,7 @@ function appendSuggestion(record) {
   )
 }
 
-const ADMIN_PORT = 37795
+const ADMIN_PORT = Number(process.env.TOCOMIC_ADMIN_PORT) || 37795
 const ADMIN_CREDENTIALS_FILE = path.join(DATA_DIR, 'admin-credentials.json')
 const ADMIN_TOKEN_TTL_MS = 30 * 60 * 1000
 const ADMIN_TOKEN_RENEW_MS = 5 * 60 * 1000
@@ -373,10 +403,88 @@ function updateSuggestion(id, patch) {
   return result.changes > 0
 }
 
+// ---------- 活动云同步 ----------
+
+function readBodyLimit(req, res, limit, callback) {
+  let raw = ''
+  let size = 0
+  let aborted = false
+  req.setEncoding('utf8')
+  req.on('data', chunk => {
+    if (aborted) return
+    size += Buffer.byteLength(chunk)
+    if (size > limit) {
+      aborted = true
+      // 不粗暴 destroy：告诉客户端这条连接到此为止，并把剩余请求体读干净，
+      // 否则客户端复用连接时会收到 ECONNRESET
+      res.shouldKeepAlive = false
+      res.setHeader('Connection', 'close')
+      send(res, 413, { ok: false, error: 'body too large' })
+      raw = ''
+      return
+    }
+    raw += chunk
+  })
+  req.on('end', () => {
+    if (!aborted && !res.writableEnded) callback(raw)
+  })
+}
+
+function syncIdentity(data) {
+  const clientId = String(data && data.clientId || '').trim().slice(0, 100)
+  if (!clientId) return ''
+  if (!validClientSignature(clientId, data && data.sig, data && data.ts)) return ''
+  return clientId
+}
+
+function generateActivityId() {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const id = String(100000000000 + randomInt(900000000000))
+    if (!activityById(id)) return id
+  }
+  throw new Error('failed to allocate activity id')
+}
+
+function activityById(activityId) {
+  return db.prepare('SELECT * FROM activities WHERE activityId = ?').get(activityId) || null
+}
+
+function memberOf(activityId, clientId) {
+  return db.prepare('SELECT * FROM activity_members WHERE activityId = ? AND clientId = ?').get(activityId, clientId) || null
+}
+
+function roleOf(row, clientId) {
+  if (row.ownerClientId === clientId) return 'owner'
+  const member = memberOf(row.activityId, clientId)
+  if (member && member.active) return 'member'
+  return ''
+}
+
+function ownerUsage(clientId) {
+  const row = db.prepare('SELECT COALESCE(SUM(sizeBytes), 0) AS total FROM activities WHERE ownerClientId = ?').get(clientId)
+  return Number(row && row.total) || 0
+}
+
+function activityPayload(row, role) {
+  return {
+    ok: true,
+    activityId: row.activityId,
+    role,
+    shared: Boolean(row.shared),
+    revision: row.revision,
+    title: row.title,
+    subtitle: row.subtitle,
+    year: row.year,
+    note: row.note,
+    snapshot: row.snapshot,
+    updatedAt: row.updatedAt,
+  }
+}
+
 const server = http.createServer((req, res) => {
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type',
     })
     res.end()
@@ -442,6 +550,300 @@ const server = http.createServer((req, res) => {
     return
   }
 
+  // 新设备领取云同步身份：仅在尚无密钥时签发，已存在的一律拒绝，避免密钥被未授权领取
+  if (req.method === 'POST' && pathname === '/api/identity') {
+    readBody(req, res, raw => {
+      let data
+      try {
+        data = JSON.parse(raw)
+      } catch (_error) {
+        send(res, 400, { ok: false, error: 'invalid json' })
+        return
+      }
+      const clientId = String(data && data.clientId || '').trim().slice(0, 100)
+      if (clientId.length === 0) {
+        send(res, 400, { ok: false, error: 'clientId is required' })
+        return
+      }
+      if (existingClientSecret(clientId)) {
+        send(res, 409, { ok: false, error: 'identity_exists' })
+        return
+      }
+      send(res, 200, { ok: true, secret: createClientSecret(clientId) })
+    })
+    return
+  }
+
+  // ---------- 活动云同步 ----------
+
+  if (req.method === 'POST' && pathname === '/api/activities') {
+    readBodyLimit(req, res, MAX_SYNC_BODY, raw => {
+      let data
+      try {
+        data = JSON.parse(raw)
+      } catch (_error) {
+        send(res, 400, { ok: false, error: 'invalid json' })
+        return
+      }
+      const clientId = syncIdentity(data)
+      if (!clientId) {
+        send(res, 401, { ok: false, error: 'unauthorized' })
+        return
+      }
+      const snapshot = String(data && data.snapshot || '')
+      if (snapshot.length === 0) {
+        send(res, 400, { ok: false, error: 'snapshot is required' })
+        return
+      }
+      const sizeBytes = Buffer.byteLength(snapshot)
+      if (sizeBytes > MAX_ACTIVITY_BYTES) {
+        send(res, 413, { ok: false, error: 'activity too large' })
+        return
+      }
+      if (ownerUsage(clientId) + sizeBytes > QUOTA_BYTES) {
+        send(res, 413, { ok: false, error: 'quota_exceeded' })
+        return
+      }
+      let activityId
+      try {
+        activityId = generateActivityId()
+      } catch (error) {
+        console.error('failed to allocate activity id', error)
+        send(res, 500, { ok: false, error: 'storage failed' })
+        return
+      }
+      const now = Date.now()
+      try {
+        db.prepare(`
+          INSERT INTO activities
+            (activityId, ownerClientId, title, subtitle, year, note, snapshot, sizeBytes, revision, shared, createdAt, updatedAt)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?)
+        `).run(
+          activityId,
+          clientId,
+          String(data.title || '').slice(0, 200),
+          String(data.subtitle || '').slice(0, 200),
+          String(data.year || '').slice(0, 40),
+          String(data.note || '').slice(0, 500),
+          snapshot,
+          sizeBytes,
+          now,
+          now
+        )
+        db.prepare('INSERT OR REPLACE INTO activity_members (activityId, clientId, joinedAt, active) VALUES (?, ?, ?, 1)').run(activityId, clientId, now)
+        send(res, 200, { ok: true, activityId, revision: 1 })
+      } catch (error) {
+        console.error('failed to create activity', error)
+        send(res, 500, { ok: false, error: 'storage failed' })
+      }
+    })
+    return
+  }
+
+  const activityMatch = pathname.match(/^\/api\/activities\/(\d{12})(?:\/(join|leave|unshare))?$/)
+  if (activityMatch) {
+    const activityId = activityMatch[1]
+    const action = activityMatch[2] || ''
+
+    if (action === 'join' && req.method === 'POST') {
+      readBodyLimit(req, res, MAX_BODY, raw => {
+        let data
+        try {
+          data = JSON.parse(raw)
+        } catch (_error) {
+          send(res, 400, { ok: false, error: 'invalid json' })
+          return
+        }
+        const clientId = syncIdentity(data)
+        if (!clientId) {
+          send(res, 401, { ok: false, error: 'unauthorized' })
+          return
+        }
+        const row = activityById(activityId)
+        if (!row) {
+          send(res, 404, { ok: false, error: 'not_found' })
+          return
+        }
+        if (!row.shared && row.ownerClientId !== clientId) {
+          send(res, 410, { ok: false, error: 'share_ended' })
+          return
+        }
+        db.prepare(`
+          INSERT INTO activity_members (activityId, clientId, joinedAt, active) VALUES (?, ?, ?, 1)
+          ON CONFLICT(activityId, clientId) DO UPDATE SET active = 1
+        `).run(activityId, clientId, Date.now())
+        send(res, 200, activityPayload(row, roleOf(row, clientId)))
+      })
+      return
+    }
+
+    if (action === 'leave' && req.method === 'POST') {
+      readBodyLimit(req, res, MAX_BODY, raw => {
+        let data
+        try {
+          data = JSON.parse(raw)
+        } catch (_error) {
+          send(res, 400, { ok: false, error: 'invalid json' })
+          return
+        }
+        const clientId = syncIdentity(data)
+        if (!clientId) {
+          send(res, 401, { ok: false, error: 'unauthorized' })
+          return
+        }
+        const row = activityById(activityId)
+        if (!row) {
+          send(res, 404, { ok: false, error: 'not_found' })
+          return
+        }
+        // 分享者调用时只停本设备，云端副本与成员分享保持不变
+        if (row.ownerClientId !== clientId) {
+          db.prepare('UPDATE activity_members SET active = 0 WHERE activityId = ? AND clientId = ?').run(activityId, clientId)
+        }
+        send(res, 200, { ok: true })
+      })
+      return
+    }
+
+    if (action === 'unshare' && req.method === 'POST') {
+      readBodyLimit(req, res, MAX_BODY, raw => {
+        let data
+        try {
+          data = JSON.parse(raw)
+        } catch (_error) {
+          send(res, 400, { ok: false, error: 'invalid json' })
+          return
+        }
+        const clientId = syncIdentity(data)
+        if (!clientId) {
+          send(res, 401, { ok: false, error: 'unauthorized' })
+          return
+        }
+        const row = activityById(activityId)
+        if (!row) {
+          send(res, 404, { ok: false, error: 'not_found' })
+          return
+        }
+        if (row.ownerClientId !== clientId) {
+          send(res, 403, { ok: false, error: 'not_owner' })
+          return
+        }
+        const now = Date.now()
+        db.prepare('UPDATE activities SET shared = 0, updatedAt = ? WHERE activityId = ?').run(now, activityId)
+        db.prepare('UPDATE activity_members SET active = 0 WHERE activityId = ? AND clientId <> ?').run(activityId, clientId)
+        send(res, 200, { ok: true })
+      })
+      return
+    }
+
+    if (!action && req.method === 'GET') {
+      const clientId = String(requestUrl.searchParams.get('clientId') || '').trim().slice(0, 100)
+      const signature = String(requestUrl.searchParams.get('sig') || '')
+      const timestamp = String(requestUrl.searchParams.get('ts') || '')
+      if (!clientId) {
+        send(res, 400, { ok: false, error: 'clientId is required' })
+        return
+      }
+      if (!validClientSignature(clientId, signature, timestamp)) {
+        send(res, 401, { ok: false, error: 'unauthorized' })
+        return
+      }
+      const row = activityById(activityId)
+      if (!row) {
+        send(res, 404, { ok: false, error: 'not_found' })
+        return
+      }
+      if (!row.shared && row.ownerClientId !== clientId) {
+        send(res, 410, { ok: false, error: 'share_ended' })
+        return
+      }
+      const role = roleOf(row, clientId)
+      if (!role) {
+        send(res, 403, { ok: false, error: 'not_member' })
+        return
+      }
+      send(res, 200, activityPayload(row, role))
+      return
+    }
+
+    if (!action && req.method === 'PUT') {
+      readBodyLimit(req, res, MAX_SYNC_BODY, raw => {
+        let data
+        try {
+          data = JSON.parse(raw)
+        } catch (_error) {
+          send(res, 400, { ok: false, error: 'invalid json' })
+          return
+        }
+        const clientId = syncIdentity(data)
+        if (!clientId) {
+          send(res, 401, { ok: false, error: 'unauthorized' })
+          return
+        }
+        const row = activityById(activityId)
+        if (!row) {
+          send(res, 404, { ok: false, error: 'not_found' })
+          return
+        }
+        if (!row.shared && row.ownerClientId !== clientId) {
+          send(res, 410, { ok: false, error: 'share_ended' })
+          return
+        }
+        const role = roleOf(row, clientId)
+        if (!role) {
+          send(res, 403, { ok: false, error: 'not_member' })
+          return
+        }
+        const snapshot = String(data && data.snapshot || '')
+        if (snapshot.length === 0) {
+          send(res, 400, { ok: false, error: 'snapshot is required' })
+          return
+        }
+        const sizeBytes = Buffer.byteLength(snapshot)
+        if (sizeBytes > MAX_ACTIVITY_BYTES) {
+          send(res, 413, { ok: false, error: 'activity too large' })
+          return
+        }
+        const baseRevision = Number(data && data.baseRevision)
+        if (Number.isFinite(baseRevision) && baseRevision > 0 && baseRevision !== row.revision) {
+          send(res, 409, { ok: false, error: 'conflict', revision: row.revision })
+          return
+        }
+        // 成员的写入同样计入分享者配额
+        if (ownerUsage(row.ownerClientId) - Number(row.sizeBytes) + sizeBytes > QUOTA_BYTES) {
+          send(res, 413, { ok: false, error: 'quota_exceeded' })
+          return
+        }
+        const now = Date.now()
+        try {
+          db.prepare(`
+            UPDATE activities
+            SET snapshot = ?, sizeBytes = ?, revision = revision + 1, updatedAt = ?,
+                title = ?, subtitle = ?, year = ?, note = ?
+            WHERE activityId = ?
+          `).run(
+            snapshot,
+            sizeBytes,
+            now,
+            data.title === undefined ? row.title : String(data.title || '').slice(0, 200),
+            data.subtitle === undefined ? row.subtitle : String(data.subtitle || '').slice(0, 200),
+            data.year === undefined ? row.year : String(data.year || '').slice(0, 40),
+            data.note === undefined ? row.note : String(data.note || '').slice(0, 500),
+            activityId
+          )
+          send(res, 200, { ok: true, revision: row.revision + 1 })
+        } catch (error) {
+          console.error('failed to update activity', error)
+          send(res, 500, { ok: false, error: 'storage failed' })
+        }
+      })
+      return
+    }
+
+    send(res, 405, { ok: false, error: 'method not allowed' })
+    return
+  }
+
   if (req.method !== 'POST' || pathname !== '/api/suggestions') {
     send(res, 404, { ok: false, error: 'not found' })
     return
@@ -500,8 +902,9 @@ const server = http.createServer((req, res) => {
   })
 })
 
-server.listen(7978, '127.0.0.1', () => {
-  console.log('toComic suggestions listening on 127.0.0.1:7978')
+const SERVER_PORT = Number(process.env.TOCOMIC_PORT) || 7978
+server.listen(SERVER_PORT, '127.0.0.1', () => {
+  console.log('toComic suggestions listening on 127.0.0.1:' + SERVER_PORT)
 })
 
 const adminServer = http.createServer((req, res) => {

@@ -50,6 +50,10 @@ class TripStore(
             SnapshotCodec.exportFilter(SnapshotCodec.normalize(snapshot), keepFavorites)
         ).toString(2)
 
+    /** 云同步用的原始快照 JSON：不走导出过滤（收藏与完成状态都要原样带上）。 */
+    fun snapshotJson(snapshot: TripSnapshot): String =
+        SnapshotCodec.encode(SnapshotCodec.normalize(snapshot)).toString()
+
     suspend fun importFrom(uri: Uri): TripSnapshot = withContext(Dispatchers.IO) {
         val descriptor = context.contentResolver.openFileDescriptor(uri, "r")
         descriptor?.use { file ->

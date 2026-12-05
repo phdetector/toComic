@@ -115,9 +115,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import com.tocomic.app.data.ActivityMeta
 import com.tocomic.app.data.AppMessagesApi
 import com.tocomic.app.data.AppPrefs
+import com.tocomic.app.data.CloudFailure
+import com.tocomic.app.data.CloudSyncException
+import com.tocomic.app.data.CloudSyncManager
+import com.tocomic.app.data.CloudSyncStore
 import com.tocomic.app.data.CppImport
+import com.tocomic.app.data.RemoteActivity
 import com.tocomic.app.data.SnapshotCodec
 import com.tocomic.app.data.TripStore
 import com.tocomic.app.data.ProjectData
@@ -130,6 +136,9 @@ import com.tocomic.app.model.AppUpdate
 import com.tocomic.app.model.Booth
 import com.tocomic.app.model.BoothState
 import com.tocomic.app.model.BoothUi
+import com.tocomic.app.model.CloudLink
+import com.tocomic.app.model.CloudRole
+import com.tocomic.app.model.CloudState
 import com.tocomic.app.model.CustomBooth
 import com.tocomic.app.model.TripProject
 import com.tocomic.app.model.Hall
@@ -143,6 +152,8 @@ import com.tocomic.app.model.Suggestion
 import com.tocomic.app.ui.ToComicTheme
 import com.tocomic.app.ui.CodeFont
 import com.tocomic.app.ui.FavoriteRed
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -210,6 +221,23 @@ private fun AppRoot(incomingShare: MutableState<Uri?>) {
     var updateInfo by remember { mutableStateOf<AppUpdate?>(null) }
     var updating by remember { mutableStateOf(false) }
     var showDeclaration by remember { mutableStateOf(!appPrefs.declarationAccepted) }
+
+    val cloudStore = remember { CloudSyncStore(context) }
+    val cloudIdentity = remember { SuggestionStore(context) }
+    var cloudLinks by remember { mutableStateOf(cloudStore.loadLinks()) }
+    var showJoinActivity by remember { mutableStateOf(false) }
+    var viewingActivityId by remember { mutableStateOf<String?>(null) }
+
+    fun cloudErrorText(error: Throwable?): String = when ((error as? CloudSyncException)?.failure) {
+        CloudFailure.QuotaExceeded -> "云端空间不足（每台设备限 50MB）"
+        CloudFailure.TooLarge -> "活动内容过大，无法上传"
+        CloudFailure.ShareEnded -> "分享已取消"
+        CloudFailure.NotOwner -> "只有分享者可以取消分享"
+        CloudFailure.NotFound -> "活动ID 不存在"
+        CloudFailure.Unauthorized -> "身份校验失败，请稍后重试"
+        CloudFailure.Conflict -> "同步冲突，请稍后重试"
+        else -> "操作失败，请检查网络"
+    }
 
     // 主页导入完整项目：文件里带项目名就用它新建一个项目；项目 id 与已有项目冲突时不复用。
     // 必须注册在下面的声明弹窗提前 return 之前，否则 Composable 调用顺序会变。
@@ -337,6 +365,7 @@ private fun AppRoot(incomingShare: MutableState<Uri?>) {
     } else if (project == null) {
         ProjectHome(
             projects = allProjects,
+            cloudLinks = cloudLinks,
             onOpen = { selectedProjectId = it },
             onLongPress = { projectMenuId = it },
             onAddProject = { showAddProject = true },
@@ -346,9 +375,30 @@ private fun AppRoot(incomingShare: MutableState<Uri?>) {
     } else {
         TripAppScreen(
             project = project,
-            onBack = { selectedProjectId = null },
+            onBack = {
+                selectedProjectId = null
+                cloudLinks = cloudStore.loadLinks()
+            },
             sharedUri = sharedUri,
-            onSharedUriConsumed = { incomingShare.value = null }
+            onSharedUriConsumed = { incomingShare.value = null },
+            onRemoteMeta = { meta ->
+                if (ProjectData.projects.any { it.id == project.id }) {
+                    builtInOverrides[project.id] =
+                        ProjectOverrides(meta.title, meta.subtitle, meta.year, meta.note)
+                } else {
+                    val index = customProjects.indexOfFirst { it.id == project.id }
+                    if (index >= 0) {
+                        customProjects[index] = customProjects[index].copy(
+                            title = meta.title,
+                            subtitle = meta.subtitle,
+                            year = meta.year,
+                            note = meta.note
+                        )
+                    }
+                }
+                persistProjects()
+                cloudLinks = cloudStore.loadLinks()
+            }
         )
     }
 
@@ -356,6 +406,10 @@ private fun AppRoot(incomingShare: MutableState<Uri?>) {
         AddProjectDialog(
             normalize = { TripStore.normalizePunctuation(it) },
             onDismiss = { showAddProject = false },
+            onJoin = {
+                showAddProject = false
+                showJoinActivity = true
+            },
             onSave = { title, year, subtitle, note ->
                 val newProject = TripProject(
                     id = "custom-${System.currentTimeMillis()}",
@@ -379,6 +433,7 @@ private fun AppRoot(incomingShare: MutableState<Uri?>) {
             initial = target,
             normalize = { TripStore.normalizePunctuation(it) },
             onDismiss = { editingProject = null },
+            onJoin = {},
             onSave = { title, year, subtitle, note ->
                 if (ProjectData.projects.any { it.id == target.id }) {
                     builtInOverrides[target.id] = ProjectOverrides(
@@ -406,8 +461,10 @@ private fun AppRoot(incomingShare: MutableState<Uri?>) {
 
     if (menuProject != null) {
         val target = menuProject
+        val link = cloudLinks[target.id]
         ProjectActionsDialog(
             project = target,
+            cloudLink = link,
             onEdit = {
                 projectMenuId = null
                 editingProject = target
@@ -416,7 +473,95 @@ private fun AppRoot(incomingShare: MutableState<Uri?>) {
                 projectMenuId = null
                 deletingProject = target
             },
+            onUpload = {
+                projectMenuId = null
+                scope.launch {
+                    val store = TripStore(context, target.id)
+                    // 内置项目的展台放在 ProjectData 里，快照里没有，上传时补进去
+                    val snapshot = store.loadSnapshot().let { loaded ->
+                        if (loaded.booths.isEmpty()) loaded.copy(booths = target.booths) else loaded
+                    }
+                    val meta = ActivityMeta(target.title, target.subtitle, target.year, target.note)
+                    CloudSyncManager.upload(cloudIdentity, cloudStore, target.id, meta, store.snapshotJson(snapshot))
+                        .onSuccess { activityId ->
+                            cloudLinks = cloudStore.loadLinks()
+                            Toast.makeText(context, "已上传云端，活动ID $activityId", Toast.LENGTH_LONG).show()
+                        }
+                        .onFailure { error ->
+                            Toast.makeText(context, cloudErrorText(error), Toast.LENGTH_LONG).show()
+                        }
+                }
+            },
+            onViewActivityId = {
+                projectMenuId = null
+                viewingActivityId = link?.activityId
+            },
+            onCancelSync = {
+                projectMenuId = null
+                scope.launch {
+                    CloudSyncManager.leave(cloudIdentity, cloudStore, target.id)
+                    cloudLinks = cloudStore.loadLinks()
+                    Toast.makeText(context, "已取消同步，内容保留在本地", Toast.LENGTH_LONG).show()
+                }
+            },
+            onUnshare = {
+                projectMenuId = null
+                scope.launch {
+                    CloudSyncManager.unshare(cloudIdentity, cloudStore, target.id)
+                        .onSuccess {
+                            cloudLinks = cloudStore.loadLinks()
+                            Toast.makeText(context, "已取消分享，其他成员将各自保留本地副本", Toast.LENGTH_LONG).show()
+                        }
+                        .onFailure { error ->
+                            Toast.makeText(context, cloudErrorText(error), Toast.LENGTH_LONG).show()
+                        }
+                }
+            },
             onDismiss = { projectMenuId = null }
+        )
+    }
+
+    if (showJoinActivity) {
+        JoinActivityDialog(
+            onDismiss = { showJoinActivity = false },
+            onJoin = { activityId ->
+                scope.launch {
+                    val projectId = "custom-${System.currentTimeMillis()}"
+                    val result = CloudSyncManager.join(cloudIdentity, cloudStore, projectId, activityId)
+                    val remote = result.getOrNull()
+                    if (remote == null) {
+                        showJoinActivity = false
+                        Toast.makeText(context, cloudErrorText(result.exceptionOrNull()), Toast.LENGTH_LONG).show()
+                        return@launch
+                    }
+                    val snapshot = runCatching { SnapshotCodec.decode(remote.snapshot) }.getOrNull() ?: TripSnapshot()
+                    customProjects.add(
+                        TripProject(
+                            id = projectId,
+                            title = remote.title.ifBlank { "云端活动" },
+                            subtitle = remote.subtitle,
+                            year = remote.year,
+                            note = remote.note,
+                            halls = emptyList(),
+                            booths = emptyList()
+                        )
+                    )
+                    persistProjects()
+                    TripStore(context, projectId).saveSnapshotCommitted(SnapshotCodec.asCustomProject(snapshot))
+                    cloudLinks = cloudStore.loadLinks()
+                    showJoinActivity = false
+                    Toast.makeText(context, "已加入活动 $activityId", Toast.LENGTH_LONG).show()
+                }
+            }
+        )
+    }
+
+    viewingActivityId?.let { activityId ->
+        MessageDialog(
+            title = "活动ID",
+            body = activityId,
+            confirmLabel = "知道了",
+            onConfirm = { viewingActivityId = null }
         )
     }
 
@@ -497,6 +642,7 @@ private fun AppRoot(incomingShare: MutableState<Uri?>) {
 @Composable
 private fun ProjectHome(
     projects: List<TripProject>,
+    cloudLinks: Map<String, CloudLink>,
     onOpen: (String) -> Unit,
     onLongPress: (String) -> Unit,
     onAddProject: () -> Unit,
@@ -543,6 +689,7 @@ private fun ProjectHome(
                 items(projects, key = { it.id }) { project ->
                     ProjectCard(
                         project = project,
+                        cloudState = CloudSyncManager.statusOf(cloudLinks[project.id]),
                         onClick = { onOpen(project.id) },
                         onLongClick = { onLongPress(project.id) }
                     )
@@ -1187,8 +1334,30 @@ private fun SuggestionDialog(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
+private fun StatusChip(text: String, color: Color) {
+    Box(
+        modifier = Modifier
+            .height(24.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(color.copy(alpha = 0.14f))
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            color = color,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
 private fun ProjectCard(
     project: TripProject,
+    cloudState: CloudState,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
@@ -1228,6 +1397,14 @@ private fun ProjectCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            StatusChip(
+                text = if (cloudState == CloudState.Syncing) "云端" else "本地",
+                color = if (cloudState == CloudState.Syncing) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            )
             Icon(
                 painterResource(R.drawable.ic_chevron_right),
                 contentDescription = "进入项目",
@@ -1339,10 +1516,42 @@ private fun DeclarationDialog(onDecline: () -> Unit, onAccept: () -> Unit) {
 
 
 @Composable
+private fun ActionRow(
+    icon: Int,
+    label: String,
+    onClick: () -> Unit,
+    labelColor: Color? = null
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .pressScale()
+            .clickable(onClick = onClick)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Icon(painterResource(icon), contentDescription = label)
+        Text(
+            text = label,
+            color = labelColor ?: MaterialTheme.colorScheme.onSurface,
+            fontWeight = if (labelColor != null) FontWeight.SemiBold else FontWeight.Normal
+        )
+    }
+}
+
+@Composable
 private fun ProjectActionsDialog(
     project: TripProject,
+    cloudLink: CloudLink?,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    onUpload: () -> Unit,
+    onViewActivityId: () -> Unit,
+    onCancelSync: () -> Unit,
+    onUnshare: () -> Unit,
     onDismiss: () -> Unit
 ) {
     Dialog(onDismissRequest = onDismiss) {
@@ -1366,34 +1575,17 @@ private fun ProjectActionsDialog(
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold
                 )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .pressScale()
-                        .clickable(onClick = onEdit)
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Icon(painterResource(R.drawable.ic_edit), contentDescription = "编辑")
-                    Text("编辑")
+                if (cloudLink == null) {
+                    ActionRow(R.drawable.ic_cloud, "上传云端", onUpload)
+                } else {
+                    ActionRow(R.drawable.ic_file, "查看活动ID", onViewActivityId)
+                    ActionRow(R.drawable.ic_cloud_off, "取消同步", onCancelSync)
+                    if (cloudLink.role == CloudRole.Owner) {
+                        ActionRow(R.drawable.ic_import, "取消分享", onUnshare)
+                    }
                 }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .pressScale()
-                        .clickable(onClick = onDelete)
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Icon(painterResource(R.drawable.ic_close), contentDescription = "删除")
-                    Text("删除", color = FavoriteRed, fontWeight = FontWeight.SemiBold)
-                }
+                ActionRow(R.drawable.ic_edit, "编辑", onEdit)
+                ActionRow(R.drawable.ic_close, "删除", onDelete, labelColor = FavoriteRed)
                 TextButton(onClick = onDismiss) { Text("取消") }
             }
         }
@@ -1451,10 +1643,14 @@ private fun TripAppScreen(
     project: TripProject,
     onBack: () -> Unit,
     sharedUri: Uri? = null,
-    onSharedUriConsumed: () -> Unit = {}
+    onSharedUriConsumed: () -> Unit = {},
+    onRemoteMeta: (ActivityMeta) -> Unit = {}
 ) {
     val context = LocalContext.current
     val store = remember(project.id) { TripStore(context, project.id) }
+    val cloudStore = remember(project.id) { CloudSyncStore(context) }
+    val cloudIdentity = remember { SuggestionStore(context) }
+    var pushJob by remember(project.id) { mutableStateOf<Job?>(null) }
     val appPrefs = remember { AppPrefs(context) }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -1491,8 +1687,26 @@ private fun TripAppScreen(
             )
         )
 
+    fun activityMeta() = ActivityMeta(project.title, project.subtitle, project.year, project.note)
+
+    // 本地保存后延迟 1.2 秒推送，避免连续操作打出一串请求
+    fun scheduleCloudPush() {
+        pushJob?.cancel()
+        pushJob = scope.launch {
+            delay(1200)
+            CloudSyncManager.push(
+                cloudIdentity,
+                cloudStore,
+                project.id,
+                activityMeta(),
+                store.snapshotJson(currentSnapshot())
+            )
+        }
+    }
+
     fun saveSnapshot() {
         store.saveSnapshot(currentSnapshot())
+        scheduleCloudPush()
     }
 
     fun saveSnapshotCommitted() {
@@ -1546,6 +1760,28 @@ private fun TripAppScreen(
         states.putAll(snapshot.states)
         customBooths.addAll(snapshot.customBooths)
         hallMeta.putAll(snapshot.hallMeta)
+    }
+
+    // 云同步：进入项目先等一下再拉，之后前台每 20 秒拉一次；有新版本就整体替换并写回本地
+    LaunchedEffect(project.id) {
+        delay(1200)
+        while (true) {
+            val remote = CloudSyncManager.pull(cloudIdentity, cloudStore, project.id).getOrNull()
+            if (remote != null) {
+                val snapshot = runCatching { SnapshotCodec.decode(remote.snapshot) }.getOrNull()
+                if (snapshot != null) {
+                    states.clear()
+                    customBooths.clear()
+                    hallMeta.clear()
+                    states.putAll(snapshot.states)
+                    customBooths.addAll(snapshot.customBooths)
+                    hallMeta.putAll(snapshot.hallMeta)
+                    store.saveSnapshotCommitted(snapshot)
+                    onRemoteMeta(remote.meta)
+                }
+            }
+            delay(20_000)
+        }
     }
 
     var importKeepFavorites by remember(project.id) { mutableStateOf(true) }
@@ -2964,6 +3200,7 @@ private fun AddProjectDialog(
     initial: TripProject? = null,
     normalize: (String) -> String,
     onDismiss: () -> Unit,
+    onJoin: () -> Unit,
     onSave: (title: String, year: String, subtitle: String, note: String) -> Unit
 ) {
     var title by remember(initial?.id) { mutableStateOf(initial?.title ?: "") }
@@ -3046,6 +3283,9 @@ private fun AddProjectDialog(
                     onDone = { focusManager.clearFocus() }
                 )
             )
+            if (initial == null) {
+                ActionRow(R.drawable.ic_import, "导入活动ID", onJoin)
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
@@ -3057,6 +3297,76 @@ private fun AddProjectDialog(
                     onClick = { onSave(cleanTitle, cleanYear, cleanSubtitle, cleanNote) }
                 ) {
                     Text("保存")
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun JoinActivityDialog(
+    onDismiss: () -> Unit,
+    onJoin: (String) -> Unit
+) {
+    var raw by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    val cleaned = raw.filter { it.isDigit() }.take(CloudLink.ID_LENGTH)
+    val valid = CloudLink.isValidActivityId(cleaned)
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = { if (!busy) onDismiss() },
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "导入活动ID",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = "输入 12 位数字活动ID 即可加入同一个活动；参与期间大家都能查看和编辑共享备注。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            OutlinedTextField(
+                value = cleaned,
+                onValueChange = { raw = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                enabled = !busy,
+                shape = RoundedCornerShape(18.dp),
+                label = { Text("活动ID") },
+                placeholder = { Text("12 位数字") },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done
+                )
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onDismiss, enabled = !busy) { Text("取消") }
+                TextButton(
+                    enabled = !busy && valid,
+                    onClick = {
+                        busy = true
+                        onJoin(cleaned)
+                    }
+                ) {
+                    Text(if (busy) "加入中…" else "加入", fontWeight = FontWeight.SemiBold)
                 }
             }
         }
