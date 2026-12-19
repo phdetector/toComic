@@ -18,8 +18,8 @@ android {
         applicationId = "com.tocomic.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 24
-        versionName = "0.3.0"
+        versionCode = 26
+        versionName = "0.4.0"
     }
 
     signingConfigs {

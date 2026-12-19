@@ -38,6 +38,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -72,6 +73,7 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LocalMinimumInteractiveComponentEnforcement
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -83,6 +85,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.derivedStateOf
@@ -105,12 +108,14 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -131,6 +136,8 @@ import com.tocomic.app.data.ProjectStore
 import com.tocomic.app.data.SuggestionApi
 import com.tocomic.app.data.SuggestionStore
 import com.tocomic.app.data.UpdateInstaller
+import com.tocomic.app.data.VenueMapStore
+import com.tocomic.app.data.VenueMapState
 import com.tocomic.app.model.AppNotice
 import com.tocomic.app.model.AppUpdate
 import com.tocomic.app.model.Booth
@@ -150,8 +157,10 @@ import com.tocomic.app.model.ProjectOverrides
 import com.tocomic.app.model.SortMode
 import com.tocomic.app.model.Suggestion
 import com.tocomic.app.ui.ToComicTheme
+import com.tocomic.app.ui.AppPalette
 import com.tocomic.app.ui.CodeFont
 import com.tocomic.app.ui.FavoriteRed
+import com.tocomic.app.ui.VenueMapScreen
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
@@ -164,6 +173,10 @@ import java.util.Locale
 
 private enum class FileMode { Export, Import }
 
+// 「提交建议 / 我的建议」两个入口暂时关闭（只是隐藏设置页的两行，弹窗、接口、服务端都还在）。
+// 要重新开放，把这里改回 true 即可。
+private const val SUGGESTION_ENTRY_ENABLED = false
+
 private enum class ImportConflict { KeepExisting, OverwriteWithNotes, OverwriteWithoutNotes }
 
 class MainActivity : ComponentActivity() {
@@ -174,8 +187,17 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) incomingShare.value = extractSharedUri(intent)
         setContent {
-            ToComicTheme {
-                AppRoot(incomingShare = incomingShare)
+            val prefs = remember { AppPrefs(applicationContext) }
+            var paletteKey by remember { mutableStateOf(prefs.themePalette) }
+            ToComicTheme(palette = AppPalette.byKey(paletteKey)) {
+                AppRoot(
+                    incomingShare = incomingShare,
+                    paletteKey = paletteKey,
+                    onPaletteChange = { key ->
+                        paletteKey = key
+                        prefs.themePalette = key
+                    }
+                )
             }
         }
     }
@@ -203,7 +225,11 @@ private fun extractSharedUri(intent: Intent?): Uri? {
 }
 
 @Composable
-private fun AppRoot(incomingShare: MutableState<Uri?>) {
+private fun AppRoot(
+    incomingShare: MutableState<Uri?>,
+    paletteKey: String,
+    onPaletteChange: (String) -> Unit
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val projectStore = remember { ProjectStore(context) }
@@ -361,7 +387,11 @@ private fun AppRoot(incomingShare: MutableState<Uri?>) {
     }
 
     if (showSettings) {
-        SettingsScreen(onBack = { showSettings = false })
+        SettingsScreen(
+            onBack = { showSettings = false },
+            paletteKey = paletteKey,
+            onPaletteChange = onPaletteChange
+        )
     } else if (project == null) {
         ProjectHome(
             projects = allProjects,
@@ -465,6 +495,13 @@ private fun AppRoot(incomingShare: MutableState<Uri?>) {
         ProjectActionsDialog(
             project = target,
             cloudLink = link,
+            onImportMap = {
+                projectMenuId = null
+                val mapStore = VenueMapStore(context, target.id)
+                val current = mapStore.load()
+                if (!current.imported) mapStore.save(current.copy(imported = true))
+                Toast.makeText(context, "已为「${target.title}」导入场馆地图", Toast.LENGTH_SHORT).show()
+            },
             onEdit = {
                 projectMenuId = null
                 editingProject = target
@@ -570,6 +607,7 @@ private fun AppRoot(incomingShare: MutableState<Uri?>) {
             project = target,
             onDismiss = { deletingProject = null },
             onConfirm = {
+                VenueMapStore(context, target.id).clear()
                 if (ProjectData.projects.any { it.id == target.id }) {
                     if (target.id !in deletedBuiltInIds) deletedBuiltInIds.add(target.id)
                 } else {
@@ -700,12 +738,23 @@ private fun ProjectHome(
 }
 
 @Composable
-private fun SettingsScreen(onBack: () -> Unit) {
+private fun SettingsScreen(
+    onBack: () -> Unit,
+    paletteKey: String,
+    onPaletteChange: (String) -> Unit
+) {
     val context = LocalContext.current
     val versionName = remember {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
         }.getOrDefault("0.0.2")
+    }
+    val versionCode = remember {
+        runCatching {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode
+            else @Suppress("DEPRECATION") info.versionCode.toLong()
+        }.getOrDefault(0L)
     }
     val snackbar = remember { SnackbarHostState() }
     val suggestionStore = remember { SuggestionStore(context) }
@@ -761,12 +810,73 @@ private fun SettingsScreen(onBack: () -> Unit) {
                     ) {
                         Text(text = "应用版本", style = MaterialTheme.typography.bodyLarge)
                         Text(
-                            text = "V$versionName",
+                            text = "V$versionName（$versionCode）",
                             style = MaterialTheme.typography.bodyLarge.copy(fontFamily = CodeFont),
                             fontWeight = FontWeight.SemiBold
                         )
                     }
                 }
+                // 配色三选一：暖橙（默认）/ 苔笺（绿）/ 靛笺（靛蓝）
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(text = "配色", style = MaterialTheme.typography.bodyLarge)
+                        AppPalette.entries.forEach { palette ->
+                            val selected = palette.key == paletteKey
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onPaletteChange(palette.key) }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.swatch)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (selected) "${palette.label} · 当前" else palette.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                    )
+                                    Text(
+                                        text = palette.note,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (selected) {
+                                    Icon(
+                                        painterResource(R.drawable.ic_check),
+                                        contentDescription = "当前配色",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = "深浅跟随系统；改完立即生效，默认保持暖橙。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                // 「提交建议 / 我的建议」两个入口暂时关闭（SUGGESTION_ENTRY_ENABLED = false）
+                if (SUGGESTION_ENTRY_ENABLED) {
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -814,6 +924,7 @@ private fun SettingsScreen(onBack: () -> Unit) {
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                }
                 }
                 Surface(
                     modifier = Modifier
@@ -1546,6 +1657,7 @@ private fun ActionRow(
 private fun ProjectActionsDialog(
     project: TripProject,
     cloudLink: CloudLink?,
+    onImportMap: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onUpload: () -> Unit,
@@ -1585,6 +1697,7 @@ private fun ProjectActionsDialog(
                     }
                 }
                 ActionRow(R.drawable.ic_edit, "编辑", onEdit)
+                ActionRow(R.drawable.ic_map, "导入地图（${project.title}）", onImportMap)
                 ActionRow(R.drawable.ic_close, "删除", onDelete, labelColor = FavoriteRed)
                 TextButton(onClick = onDismiss) { Text("取消") }
             }
@@ -1670,6 +1783,16 @@ private fun TripAppScreen(
     var showAddBooth by remember(project.id) { mutableStateOf(false) }
     var pendingAddBooth by remember(project.id) { mutableStateOf<CustomBooth?>(null) }
     var sortMode by remember(project.id) { mutableStateOf(SortMode.Default) }
+
+    // 场馆地图（每项目一份本机配置；没在主页长按「导入地图」之前，顶栏不出现地图图标）
+    val mapStore = remember(project.id) { VenueMapStore(context, project.id) }
+    var mapState by remember(project.id) { mutableStateOf(mapStore.load()) }
+    var showMap by remember(project.id) { mutableStateOf(false) }
+
+    fun updateMapState(next: VenueMapState) {
+        mapState = next
+        mapStore.save(next)
+    }
 
     fun currentSnapshot(): TripSnapshot =
         TripSnapshot(
@@ -1972,11 +2095,14 @@ private fun TripAppScreen(
         }
     }
 
-    // 从 CPP 链接导入展品：标题做成展台名，摊位号前缀做成展馆；无摊位号进默认展馆。
+    // 从 CPP 链接导入：摊位号做展台号，摊位名做展台名；展馆按摊位号前缀归入，无摊位号进默认展馆。
     // 每个展品只取一条参与记录，所以它永远只归属一个展馆。
+    // 同一摊位（同展馆 + 同展台号 + 同摊位名）再次导入时，把新的「展品:」行并进备注，不丢信息。
     fun importFromCppLinks(links: List<String>) {
         scope.launch {
             var added = 0
+            var merged = 0
+            var skipped = 0
             var failed = 0
             for (link in links) {
                 val exhibit = CppImport.fetchExhibit(link).getOrNull()
@@ -1986,24 +2112,39 @@ private fun TripAppScreen(
                 }
                 val raw = CppImport.toCustomBooth(exhibit)
                 val id = store.customBoothId(raw.hallId, raw.boothCode, raw.name)
-                if (customBooths.any { it.id == id } || states.containsKey(id)) {
-                    continue // 已经导入过
+                val existing = customBooths.firstOrNull { it.id == id }
+                if (existing == null && !states.containsKey(id)) {
+                    val booth = raw.copy(id = id)
+                    customBooths.add(booth)
+                    states[id] = booth.asState()
+                    if (booth.hallId == CppImport.DEFAULT_HALL_ID) {
+                        hallMeta[CppImport.DEFAULT_HALL_ID] = HallMeta("", CppImport.DEFAULT_HALL_SUBTITLE)
+                    }
+                    added++
+                    continue
                 }
-                val booth = raw.copy(id = id)
-                customBooths.add(booth)
-                states[id] = booth.asState()
-                if (booth.hallId == CppImport.DEFAULT_HALL_ID) {
-                    hallMeta[CppImport.DEFAULT_HALL_ID] = HallMeta("", CppImport.DEFAULT_HALL_SUBTITLE)
+                val currentNote = states[id]?.note ?: existing?.note.orEmpty()
+                val mergedNote = mergeCppImportNote(currentNote, raw.note)
+                if (mergedNote == null) {
+                    skipped++
+                } else {
+                    states[id] = (states[id] ?: BoothState()).copy(note = mergedNote)
+                    if (existing != null) {
+                        customBooths[customBooths.indexOf(existing)] = existing.copy(note = mergedNote)
+                    }
+                    merged++
                 }
-                added++
             }
             saveSnapshotCommitted()
             currentHall = null
             showCppImport = false
-            snackbar.showSnackbar(
-                if (failed == 0) "已导入 $added 个展台"
-                else "已导入 $added 个展台, $failed 个链接失败"
-            )
+            val parts = buildList {
+                add("已导入 $added 个展台")
+                if (merged > 0) add("合并 $merged 个")
+                if (skipped > 0) add("跳过 $skipped 个")
+                if (failed > 0) add("失败 $failed 个")
+            }
+            snackbar.showSnackbar(parts.joinToString(", "))
         }
     }
 
@@ -2028,6 +2169,16 @@ private fun TripAppScreen(
         derivedStateOf {
             buildList(allHalls, project.booths, currentHall?.id, currentTab, query, sortMode, states, customBooths)
         }
+    }
+
+    if (showMap) {
+        VenueMapScreen(
+            state = mapState,
+            currentHall = currentHall,
+            onBack = { showMap = false },
+            onChange = { next -> updateMapState(next) }
+        )
+        return
     }
 
     Scaffold(
@@ -2061,6 +2212,8 @@ private fun TripAppScreen(
                         )
                     }
                 },
+                mapAvailable = mapState.imported,
+                onMapClick = { showMap = true },
                 onFileClick = { showFileMenu = true }
             )
         },
@@ -2427,6 +2580,7 @@ private fun buildHalls(
 private fun hallLabel(hall: Hall): String =
     listOf(hall.id, hall.title).filter { it.isNotBlank() }.joinToString(" ")
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TopBar(
     hall: Hall?,
@@ -2434,6 +2588,7 @@ private fun TopBar(
     query: String,
     sortMode: SortMode,
     emptyHallLabel: String = "未设置展馆",
+    mapAvailable: Boolean = false,
     onQueryChange: (String) -> Unit,
     onHallClick: () -> Unit,
     onBackClick: (() -> Unit)? = null,
@@ -2441,61 +2596,79 @@ private fun TopBar(
     onSearchClick: () -> Unit,
     onCloseSearch: () -> Unit,
     onSortClick: () -> Unit,
+    onMapClick: () -> Unit = {},
     onFileClick: () -> Unit
 ) {
+    // 顶栏本来就被 4 个图标挤得只剩 ~80dp 给展馆胶囊；要再放地图图标时把按钮统一收成 40dp，
+    // 否则胶囊会被挤到几乎看不见。
+    val buttonSize = if (mapAvailable) 40.dp else 48.dp
+    val gap = if (mapAvailable) 0.dp else 2.dp
+    val edge = if (mapAvailable) 8.dp else 14.dp
+    val buttonModifier = Modifier.pressScale().size(buttonSize)
+    val iconModifier = if (mapAvailable) Modifier.size(20.dp) else Modifier
+
     Surface(color = MaterialTheme.colorScheme.background) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            if (searching) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    modifier = Modifier.weight(1f),
-                    singleLine = true,
-                    shape = RoundedCornerShape(22.dp),
-                    placeholder = { Text("搜索展馆号, 名称, 备注") },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search)
-                )
-                IconButton(onClick = onCloseSearch, modifier = Modifier.pressScale()) {
-                    Icon(painterResource(R.drawable.ic_close), contentDescription = "关闭搜索")
-                }
-            } else {
-                if (onBackClick != null) {
-                    IconButton(onClick = onBackClick, modifier = Modifier.pressScale()) {
-                        Icon(painterResource(R.drawable.ic_back), contentDescription = "返回")
-                    }
-                }
-                Capsule(
-                    text = hall?.let(::hallLabel) ?: emptyHallLabel,
-                    color = hall?.let { Color(it.accent) } ?: MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                    onClick = onHallClick
-                )
-                IconButton(onClick = onAddClick, modifier = Modifier.pressScale()) {
-                    Icon(painterResource(R.drawable.ic_add), contentDescription = "添加展台")
-                }
-                IconButton(onClick = onSearchClick, modifier = Modifier.pressScale()) {
-                    Icon(painterResource(R.drawable.ic_search), contentDescription = "搜索")
-                }
-                IconButton(onClick = onSortClick, modifier = Modifier.pressScale()) {
-                    Icon(
-                        painterResource(
-                            when (sortMode) {
-                                SortMode.Default -> R.drawable.ic_sort_default
-                                SortMode.Completion -> R.drawable.ic_sort_done
-                                SortMode.Time -> R.drawable.ic_sort_time
-                            }
-                        ),
-                        contentDescription = "排序"
+        // 这个开关是 Boolean：true 时 IconButton 强制 48dp 触控区；关掉后按钮就是 40dp 视觉尺寸。
+        CompositionLocalProvider(LocalMinimumInteractiveComponentEnforcement provides !mapAvailable) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = edge, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(gap)
+            ) {
+                if (searching) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        shape = RoundedCornerShape(22.dp),
+                        placeholder = { Text("搜索展馆号, 名称, 备注") },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search)
                     )
-                }
-                IconButton(onClick = onFileClick, modifier = Modifier.pressScale()) {
-                    Icon(painterResource(R.drawable.ic_file), contentDescription = "导入导出")
+                    IconButton(onClick = onCloseSearch, modifier = buttonModifier) {
+                        Icon(painterResource(R.drawable.ic_close), contentDescription = "关闭搜索", modifier = iconModifier)
+                    }
+                } else {
+                    if (onBackClick != null) {
+                        IconButton(onClick = onBackClick, modifier = buttonModifier) {
+                            Icon(painterResource(R.drawable.ic_back), contentDescription = "返回", modifier = iconModifier)
+                        }
+                    }
+                    Capsule(
+                        text = hall?.let(::hallLabel) ?: emptyHallLabel,
+                        color = hall?.let { Color(it.accent) } ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                        onClick = onHallClick
+                    )
+                    if (mapAvailable) {
+                        IconButton(onClick = onMapClick, modifier = buttonModifier) {
+                            Icon(painterResource(R.drawable.ic_map), contentDescription = "场馆地图", modifier = iconModifier)
+                        }
+                    }
+                    IconButton(onClick = onAddClick, modifier = buttonModifier) {
+                        Icon(painterResource(R.drawable.ic_add), contentDescription = "添加展台", modifier = iconModifier)
+                    }
+                    IconButton(onClick = onSearchClick, modifier = buttonModifier) {
+                        Icon(painterResource(R.drawable.ic_search), contentDescription = "搜索", modifier = iconModifier)
+                    }
+                    IconButton(onClick = onSortClick, modifier = buttonModifier) {
+                        Icon(
+                            painterResource(
+                                when (sortMode) {
+                                    SortMode.Default -> R.drawable.ic_sort_default
+                                    SortMode.Completion -> R.drawable.ic_sort_done
+                                    SortMode.Time -> R.drawable.ic_sort_time
+                                }
+                            ),
+                            contentDescription = "排序",
+                            modifier = iconModifier
+                        )
+                    }
+                    IconButton(onClick = onFileClick, modifier = buttonModifier) {
+                        Icon(painterResource(R.drawable.ic_file), contentDescription = "导入导出", modifier = iconModifier)
+                    }
                 }
             }
         }
@@ -2715,10 +2888,34 @@ private fun BoothCard(
         }
     }
 
+    // 首行要放「编号胶囊 + 名字 + 三个按钮」：名字装不下时，编号和名字各占一行。
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val headerCode = if (item.booth.hallId == CppImport.DEFAULT_HALL_ID) {
+        item.booth.boothCode
+    } else {
+        item.displayCode
+    }
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val nameStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+        val codeStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = CodeFont, fontWeight = FontWeight.Bold)
+        val stackedHeader = with(density) {
+            val nameWidth = textMeasurer.measure(text = name, style = nameStyle).size.width
+            val codeWidth = textMeasurer.measure(text = headerCode, style = codeStyle).size.width
+            val pillWidth = minOf(codeWidth + 28.dp.roundToPx(), 110.dp.roundToPx())
+            val actionsWidth = 3 * 48.dp.roundToPx() + 4 * 6.dp.roundToPx()
+            // 卡片内容区的左右内边距 10dp 不算进约束，要自己扣掉
+            nameWidth > constraints.maxWidth - 20.dp.roundToPx() - pillWidth - actionsWidth
+        }
+        val cardHeight = when {
+            !stackedHeader -> 216.dp
+            editing -> 276.dp
+            else -> 244.dp
+        }
     Surface(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxWidth()
-            .height(216.dp)
+            .height(cardHeight)
             .shadow(1.dp, RoundedCornerShape(8.dp))
             .clip(RoundedCornerShape(8.dp)),
         color = MaterialTheme.colorScheme.surface,
@@ -2730,24 +2927,30 @@ private fun BoothCard(
                 .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            // 首行按内容高度走（可能是一行，也可能是编号+名字两行），剩下的高度给时间与备注
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                // 编号限宽，否则 CPP 那种长编号会把展台名挤到几乎没有宽度
+                // 默认展馆不显示 DEFAULT 前缀；编号限宽，否则 CPP 那种长编号会把展台名挤到几乎没有宽度
                 Capsule(
-                    text = item.displayCode,
+                    text = headerCode,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.widthIn(max = 110.dp),
+                    modifier = Modifier.widthIn(max = if (stackedHeader) 120.dp else 110.dp),
                     onClick = null
                 )
-                if (editing) {
+                if (stackedHeader) {
+                    // 名字在下一行独占整宽，这一行只把三个按钮顶到右边
+                    Spacer(Modifier.weight(1f))
+                } else if (editing) {
                     OutlinedTextField(
                         value = name,
-                        onValueChange = { name = sanitizeLength(it, 16) },
+                        onValueChange = { name = sanitizeLength(it, 24) },
                         modifier = Modifier.weight(1f),
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp)
@@ -2828,6 +3031,28 @@ private fun BoothCard(
                     modifier = Modifier.pressScale()
                 ) {
                     Icon(painterResource(if (editing) R.drawable.ic_save else R.drawable.ic_edit), contentDescription = if (editing) "保存" else "编辑")
+                }
+            }
+                if (stackedHeader) {
+                    if (editing) {
+                        OutlinedTextField(
+                            value = name,
+                            onValueChange = { name = sanitizeLength(it, 24) },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp)
+                        )
+                    } else {
+                        Text(
+                            text = item.displayName,
+                            modifier = Modifier.fillMaxWidth(),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            // 独占一行，最多两行，再长才省略
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
             Row(
@@ -2922,6 +3147,7 @@ private fun BoothCard(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -2979,6 +3205,21 @@ private fun TimeDigitField(value: String, onValueChange: (String) -> Unit) {
 private fun sanitizeDigits(raw: String): String = raw.filter { it.isDigit() }.take(2)
 
 private fun sanitizeLength(raw: String, max: Int): String = raw.take(max)
+
+private const val CPP_NOTE_MARK = "来源: https://www.allcpp.cn/"
+
+/**
+ * 同一摊位的第二个展品：把新的「展品:」行并进已有备注。
+ * 只处理导入生成的备注（带 CPP 来源标记），用户改写过的备注原样不动 —— 返回 null 表示没有可合并的内容。
+ */
+private fun mergeCppImportNote(current: String, incoming: String): String? {
+    if (current.isBlank() || !current.contains(CPP_NOTE_MARK)) return null
+    val missing = incoming.split('\n')
+        .map { it.trim() }
+        .filter { it.startsWith("展品:") && it.length > 3 && !current.contains(it) }
+    if (missing.isEmpty()) return null
+    return (current.trimEnd() + "\n" + missing.joinToString("\n")).take(500)
+}
 
 private fun sanitizeHour(raw: String, max: Int): String {
     val digits = raw.filter { it.isDigit() }.take(2)
@@ -3601,7 +3842,7 @@ private fun FileMenu(
                 onClick = onCppImport
             )
             Text(
-                text = "粘贴 icp.red 短链或 allcpp.cn/d/… 链接，按摊位号前缀归入展馆；无摊位号则进默认展馆",
+                text = "粘贴 icp.red 短链或 allcpp.cn/d/… 链接：摊位号作展台号、摊位名作展台名，展馆按摊位号前缀归入，无摊位号进默认展馆",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -3646,7 +3887,7 @@ private fun CppImportDialog(
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "每行一个链接，支持 icp.red 短链或 www.allcpp.cn/d/… ；标题取自展品，摊位号前缀作为展馆",
+                    text = "每行一个链接，支持 icp.red 短链或 www.allcpp.cn/d/… ；摊位号作展台号、摊位名作展台名，展馆按摊位号前缀归入",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

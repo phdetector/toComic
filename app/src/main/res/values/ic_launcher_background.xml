@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 自适应图标的背景层，取值与图标底图四角一致（#FDF1D8） -->
+    <color name="ic_launcher_background">#FDF1D8</color>
+</resources>
