@@ -1,7 +1,5 @@
 'use strict';
 
-// ============================ 工具 ============================
-
 const $ = selector => document.querySelector(selector);
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -94,8 +92,6 @@ function composeTime(hour, minute) {
   return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
 }
 
-// ============================ 状态 ============================
-
 const state = {
   username: '',
   days: [],
@@ -111,8 +107,6 @@ const state = {
 const SORT_CYCLE = { default: 'completion', completion: 'time', time: 'default' };
 const SORT_ICON = { default: 'i-sort-default', completion: 'i-sort-done', time: 'i-sort-time' };
 const SORT_LABEL = { default: '默认', completion: '是否完成', time: '时间' };
-
-// ============================ 网络 ============================
 
 async function api(route, options = {}) {
   const method = options.method || 'GET';
@@ -157,8 +151,6 @@ async function loadDays() {
   }
 }
 
-// ============================ 提示 ============================
-
 function toast(message) {
   const host = $('#toasts');
   const node = h('div', { class: 'toast', text: message });
@@ -180,8 +172,6 @@ function healthCheck() {
       el.style.color = 'var(--favorite)';
     });
 }
-
-// ============================ 视图切换 ============================
 
 function showLogin(message) {
   $('#login-view').classList.remove('hidden');
@@ -210,8 +200,6 @@ function showDetail(dayId) {
   renderDetail();
 }
 
-// ============================ 主页 ============================
-
 function dayComplete(day) {
   return day.activities.length > 0 && day.activities.every(activity => activity.state.completed);
 }
@@ -221,7 +209,6 @@ function nowMinutes() {
   return now.getHours() * 60 + now.getMinutes();
 }
 
-// 卡片下方「正在进行的事件」，按优先级阶梯取且仅取一条
 function currentActivity(day, minutes) {
   const activities = day.activities;
   if (!activities.length) return null;
@@ -291,8 +278,6 @@ function renderHome() {
     list.appendChild(card);
   }
 }
-
-// ============================ 详情页 ============================
 
 function detailRows() {
   const rows = [];
@@ -463,8 +448,6 @@ function digitInput(value, onValue) {
   });
 }
 
-// ============================ 每人状态 ============================
-
 async function toggleState(activity, patch) {
   Object.assign(activity.state, patch);
   renderDetail();
@@ -522,8 +505,6 @@ async function saveEdit(activity) {
   }
 }
 
-// ============================ 弹层 ============================
-
 function closeOverlay() {
   const scrim = $('#overlays').firstElementChild;
   if (scrim) scrim.remove();
@@ -553,8 +534,6 @@ function confirmDialog({ title, body, confirmLabel, danger, onConfirm }) {
       })));
   openOverlay(node, false);
 }
-
-// ---------- 日期表单 ----------
 
 function openDayForm(existing) {
   const dateInput = h('input', { class: 'input', type: 'date', value: existing ? existing.date : todayIso() });
@@ -631,8 +610,6 @@ function openDayForm(existing) {
   setTimeout(() => locationInput.focus(), 60);
 }
 
-// ---------- 日期选择器（原「选择展台」改为「选择日期」） ----------
-
 function openDayPicker() {
   const rows = [];
   rows.push(h('button', {
@@ -665,8 +642,6 @@ function openDayPicker() {
 
   openOverlay(sheet, true);
 }
-
-// ---------- 活动表单 ----------
 
 function openActivityForm() {
   const defaultDay = state.days.find(day => day.id === state.selectedDayId) || state.days[0] || null;
@@ -748,8 +723,6 @@ function openActivityForm() {
   setTimeout(() => locationInput.focus(), 60);
 }
 
-// ============================ 事件绑定 ============================
-
 $('#login-form').addEventListener('submit', async event => {
   event.preventDefault();
   const button = $('#login-submit');
@@ -777,7 +750,7 @@ $('#home-add').addEventListener('click', () => openDayForm(null));
 $('#home-logout').addEventListener('click', async () => {
   try {
     await api('logout', { method: 'POST', body: {} });
-  } catch (_error) { /* 忽略，直接回登录页 */ }
+  } catch (_error) {  }
   state.days = [];
   state.selectedDayId = null;
   showLogin('');
@@ -821,8 +794,6 @@ document.addEventListener('keydown', event => {
     else if (!$('#view-detail').classList.contains('hidden')) showHome();
   }
 });
-
-// ============================ 启动 ============================
 
 (function boot() {
   healthCheck();

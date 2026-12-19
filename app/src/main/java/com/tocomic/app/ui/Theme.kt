@@ -1,6 +1,7 @@
 package com.tocomic.app.ui
 
 import android.app.Activity
+import android.graphics.drawable.ColorDrawable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -30,10 +31,6 @@ private val UiFont = FontFamily(
 val CodeFont = FontFamily(Font(R.font.jetbrains_mono_nfm_regular, FontWeight.Normal))
 val FavoriteRed = Color(0xFFC65A52)
 
-/**
- * 三套可选配色。默认暖橙保持不变；「苔笺」为苔绿纸笺，「靛笺」为蓝墨水 + 暖灰书页。
- * 新增两套的每个文字/背景组合都按 WCAG 算过，对比度 ≥ 4.5。
- */
 enum class AppPalette(val key: String, val label: String, val note: String, val swatch: Color) {
     Warm("warm", "暖橙", "默认 · 暖纸", Color(0xFFDA7756)),
     Moss("moss", "苔笺", "苔绿 · 纸笺", Color(0xFF2F6B4F)),
@@ -108,7 +105,6 @@ private val WarmDarkColors = darkColorScheme(
     scrim = Color(0xFF000000)
 )
 
-// 「苔笺」：苔绿 + 暖灰纸。文字对比度：onBg 15.66 / 14.04，onSurfaceVariant 5.81 / 6.95，onPrimary 6.29 / 8.84。
 private val MossLightColors = lightColorScheme(
     primary = Color(0xFF2F6B4F),
     onPrimary = Color(0xFFFFFFFF),
@@ -126,18 +122,18 @@ private val MossLightColors = lightColorScheme(
     onError = Color(0xFFFFFFFF),
     errorContainer = Color(0xFFFFDAD6),
     onErrorContainer = Color(0xFF410002),
-    background = Color(0xFFF4F3EC),
-    onBackground = Color(0xFF171B17),
-    surface = Color(0xFFF4F3EC),
-    onSurface = Color(0xFF171B17),
-    surfaceVariant = Color(0xFFE3E7DD),
-    onSurfaceVariant = Color(0xFF50594F),
+    background = Color(0xFFEDF1E7),
+    onBackground = Color(0xFF141B15),
+    surface = Color(0xFFF6F8F1),
+    onSurface = Color(0xFF141B15),
+    surfaceVariant = Color(0xFFDCE5D5),
+    onSurfaceVariant = Color(0xFF475349),
     surfaceTint = Color(0xFF2F6B4F),
-    inverseSurface = Color(0xFF2E332E),
-    inverseOnSurface = Color(0xFFF0F3EB),
+    inverseSurface = Color(0xFF2C342C),
+    inverseOnSurface = Color(0xFFEDF2EA),
     inversePrimary = Color(0xFF93D3AB),
-    outline = Color(0xFF8C9589),
-    outlineVariant = Color(0xFFC7CFC3),
+    outline = Color(0xFF7D8B7D),
+    outlineVariant = Color(0xFFBFCCB9),
     scrim = Color(0xFF000000)
 )
 
@@ -158,22 +154,21 @@ private val MossDarkColors = darkColorScheme(
     onError = Color(0xFF601410),
     errorContainer = Color(0xFF93000A),
     onErrorContainer = Color(0xFFFFDAD6),
-    background = Color(0xFF161A16),
-    onBackground = Color(0xFFE3E7DE),
-    surface = Color(0xFF161A16),
-    onSurface = Color(0xFFE3E7DE),
-    surfaceVariant = Color(0xFF333A33),
-    onSurfaceVariant = Color(0xFFC1CABE),
+    background = Color(0xFF10150F),
+    onBackground = Color(0xFFE1E8DE),
+    surface = Color(0xFF161C15),
+    onSurface = Color(0xFFE1E8DE),
+    surfaceVariant = Color(0xFF29332A),
+    onSurfaceVariant = Color(0xFFBCC9BA),
     surfaceTint = Color(0xFF93D3AB),
-    inverseSurface = Color(0xFFE3E7DE),
-    inverseOnSurface = Color(0xFF2D322D),
+    inverseSurface = Color(0xFFE1E8DE),
+    inverseOnSurface = Color(0xFF2A322B),
     inversePrimary = Color(0xFF2F6B4F),
-    outline = Color(0xFF8C9589),
-    outlineVariant = Color(0xFF444B43),
+    outline = Color(0xFF828F82),
+    outlineVariant = Color(0xFF3A463B),
     scrim = Color(0xFF000000)
 )
 
-// 「靛笺」：墨靛蓝 + 暖灰纸。文字对比度：onBg 15.95 / 14.08，onSurfaceVariant 5.95 / 7.51，onPrimary 7.45 / 8.01。
 private val IndigoLightColors = lightColorScheme(
     primary = Color(0xFF35558A),
     onPrimary = Color(0xFFFFFFFF),
@@ -191,18 +186,18 @@ private val IndigoLightColors = lightColorScheme(
     onError = Color(0xFFFFFFFF),
     errorContainer = Color(0xFFFFDAD6),
     onErrorContainer = Color(0xFF410002),
-    background = Color(0xFFF4F3EE),
-    onBackground = Color(0xFF17181D),
-    surface = Color(0xFFF4F3EE),
-    onSurface = Color(0xFF17181D),
-    surfaceVariant = Color(0xFFE4E5EA),
-    onSurfaceVariant = Color(0xFF4E5563),
+    background = Color(0xFFECEFF6),
+    onBackground = Color(0xFF131722),
+    surface = Color(0xFFF6F7FA),
+    onSurface = Color(0xFF131722),
+    surfaceVariant = Color(0xFFDAE0EC),
+    onSurfaceVariant = Color(0xFF434E63),
     surfaceTint = Color(0xFF35558A),
     inverseSurface = Color(0xFF1D2027),
     inverseOnSurface = Color(0xFFEDEFF4),
     inversePrimary = Color(0xFFA9C3F5),
-    outline = Color(0xFFA8AEBD),
-    outlineVariant = Color(0xFFC9CED9),
+    outline = Color(0xFF7C879C),
+    outlineVariant = Color(0xFFBEC7D7),
     scrim = Color(0xFF000000)
 )
 
@@ -223,18 +218,18 @@ private val IndigoDarkColors = darkColorScheme(
     onError = Color(0xFF601410),
     errorContainer = Color(0xFF93000A),
     onErrorContainer = Color(0xFFFFDAD6),
-    background = Color(0xFF17191F),
-    onBackground = Color(0xFFE4E6EC),
-    surface = Color(0xFF17191F),
-    onSurface = Color(0xFFE4E6EC),
-    surfaceVariant = Color(0xFF30343E),
-    onSurfaceVariant = Color(0xFFC4C9D6),
+    background = Color(0xFF10131A),
+    onBackground = Color(0xFFE2E6EF),
+    surface = Color(0xFF161A23),
+    onSurface = Color(0xFFE2E6EF),
+    surfaceVariant = Color(0xFF272F3C),
+    onSurfaceVariant = Color(0xFFBAC3D4),
     surfaceTint = Color(0xFFA9C3F5),
-    inverseSurface = Color(0xFFE4E6EC),
-    inverseOnSurface = Color(0xFF2B2F38),
+    inverseSurface = Color(0xFFE2E6EF),
+    inverseOnSurface = Color(0xFF282E39),
     inversePrimary = Color(0xFF35558A),
-    outline = Color(0xFF8B92A2),
-    outlineVariant = Color(0xFF424856),
+    outline = Color(0xFF838DA0),
+    outlineVariant = Color(0xFF3B4452),
     scrim = Color(0xFF000000)
 )
 
@@ -271,8 +266,9 @@ fun ToComicTheme(palette: AppPalette = AppPalette.Warm, content: @Composable () 
 
     SideEffect {
         val window = (view.context as? Activity)?.window ?: return@SideEffect
-        window.statusBarColor = colors.surface.toArgb()
-        window.navigationBarColor = colors.surface.toArgb()
+        window.statusBarColor = colors.background.toArgb()
+        window.navigationBarColor = colors.background.toArgb()
+        window.setBackgroundDrawable(ColorDrawable(colors.background.toArgb()))
         WindowInsetsControllerCompat(window, view).apply {
             isAppearanceLightStatusBars = !darkTheme
             isAppearanceLightNavigationBars = !darkTheme

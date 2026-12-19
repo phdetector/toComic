@@ -11,7 +11,6 @@ const CLIENT_SECRETS_FILE = path.join(DATA_DIR, 'client-secrets.jsonl')
 const MAX_TITLE = 200
 const MAX_CONTENT = 5000
 const MAX_BODY = 64 * 1024
-// 活动云同步：单个活动与每台设备（clientId）的配额上限
 const MAX_SYNC_BODY = 8 * 1024 * 1024
 const MAX_ACTIVITY_BYTES = 8 * 1024 * 1024
 const QUOTA_BYTES = 50 * 1024 * 1024
@@ -62,7 +61,7 @@ function readClientSecrets() {
     try {
       const parsed = JSON.parse(line)
       if (parsed.clientId && parsed.secret) map.set(parsed.clientId, parsed.secret)
-    } catch (_error) { /* skip malformed line */ }
+    } catch (_error) {  }
   }
   return map
 }
@@ -267,7 +266,7 @@ function migrateLegacyJsonl() {
         String(r.reply || ''), r.repliedAt == null ? null : Number(r.repliedAt),
         r.processed ? 1 : 0, r.favorite ? 1 : 0, r.archived ? 1 : 0, String(r.ipHash || '')
       )
-    } catch (_error) { /* skip malformed legacy line */ }
+    } catch (_error) {  }
   }
   fs.renameSync(DATA_FILE, DATA_FILE + '.legacy')
 }
@@ -321,8 +320,6 @@ const ADMIN_LOGIN_LOCK_MS = 15 * 60 * 1000
 const adminTokens = new Map()
 const adminLoginFailures = new Map()
 
-// 环境变量改名过渡期：TOCOMIC_ADMIN_* 优先，读不到则回退旧名 EXPO_ADMIN_*，
-// 这样先发代码、后改 systemd unit 也不会让服务启动失败。
 function adminEnv(name, fallback) {
   const legacy = name.replace(/^TOCOMIC_/, 'EXPO_')
   const value = process.env[name] || process.env[legacy]
@@ -403,8 +400,6 @@ function updateSuggestion(id, patch) {
   return result.changes > 0
 }
 
-// ---------- 活动云同步 ----------
-
 function readBodyLimit(req, res, limit, callback) {
   let raw = ''
   let size = 0
@@ -415,8 +410,6 @@ function readBodyLimit(req, res, limit, callback) {
     size += Buffer.byteLength(chunk)
     if (size > limit) {
       aborted = true
-      // 不粗暴 destroy：告诉客户端这条连接到此为止，并把剩余请求体读干净，
-      // 否则客户端复用连接时会收到 ECONNRESET
       res.shouldKeepAlive = false
       res.setHeader('Connection', 'close')
       send(res, 413, { ok: false, error: 'body too large' })
@@ -550,7 +543,6 @@ const server = http.createServer((req, res) => {
     return
   }
 
-  // 新设备领取云同步身份：仅在尚无密钥时签发，已存在的一律拒绝，避免密钥被未授权领取
   if (req.method === 'POST' && pathname === '/api/identity') {
     readBody(req, res, raw => {
       let data
@@ -573,8 +565,6 @@ const server = http.createServer((req, res) => {
     })
     return
   }
-
-  // ---------- 活动云同步 ----------
 
   if (req.method === 'POST' && pathname === '/api/activities') {
     readBodyLimit(req, res, MAX_SYNC_BODY, raw => {
@@ -696,7 +686,6 @@ const server = http.createServer((req, res) => {
           send(res, 404, { ok: false, error: 'not_found' })
           return
         }
-        // 分享者调用时只停本设备，云端副本与成员分享保持不变
         if (row.ownerClientId !== clientId) {
           db.prepare('UPDATE activity_members SET active = 0 WHERE activityId = ? AND clientId = ?').run(activityId, clientId)
         }
@@ -809,7 +798,6 @@ const server = http.createServer((req, res) => {
           send(res, 409, { ok: false, error: 'conflict', revision: row.revision })
           return
         }
-        // 成员的写入同样计入分享者配额
         if (ownerUsage(row.ownerClientId) - Number(row.sizeBytes) + sizeBytes > QUOTA_BYTES) {
           send(res, 413, { ok: false, error: 'quota_exceeded' })
           return

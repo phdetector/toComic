@@ -97,8 +97,6 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_state_user ON activity_state(username);
 `)
 
-// ---------- accounts ----------
-
 const PASSWORD_ALPHABET = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 
 function randomPassword(length = 16) {
@@ -156,8 +154,6 @@ if (userCount() === 0) {
   console.log('='.repeat(64))
 }
 
-// ---------- sessions ----------
-
 function signSession(username, expiry) {
   const payload = `${username}:${expiry}`
   const signature = createHmac('sha256', SESSION_SECRET).update(payload).digest('hex')
@@ -199,8 +195,6 @@ function currentUser(req) {
 function sessionCookie(token, maxAgeSeconds) {
   return `sid=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}`
 }
-
-// ---------- helpers ----------
 
 function send(res, code, body, extraHeaders = {}) {
   const payload = JSON.stringify(body)
@@ -280,8 +274,6 @@ function recordLoginFailure(ip) {
   recordHourlyFailure(ip, now)
 }
 
-// 同一 IP 滚动 1 小时内的失败尝试时间戳。
-// 只统计失败；成功登录不清空（否则攻击者拿一个已知账号登录即可重置自己的爆破预算）。
 function hourlyFailureTimes(ip, now) {
   const times = (loginHourlyFailures.get(ip) || []).filter(time => now - time < LOGIN_HOURLY_WINDOW_MS)
   if (times.length) loginHourlyFailures.set(ip, times)
@@ -346,8 +338,6 @@ function normalizeTime(value, allow2400) {
   return String(hours).padStart(2, '0') + ':' + String(minutes).padStart(2, '0')
 }
 
-// ---------- data access ----------
-
 function loadDays(username) {
   const days = db.prepare('SELECT * FROM days ORDER BY date ASC, created_at ASC').all()
   const activities = db.prepare(`
@@ -392,8 +382,6 @@ function dayExists(id) {
   return Boolean(db.prepare('SELECT 1 AS ok FROM days WHERE id = ?').get(id))
 }
 
-// ---------- static ----------
-
 const STATIC_FILES = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/index.html', ['index.html', 'text/html; charset=utf-8']],
@@ -421,8 +409,6 @@ function serveStatic(res, pathname) {
   }
   return true
 }
-
-// ---------- routes ----------
 
 async function handleLogin(req, res) {
   const ip = clientIp(req)
@@ -455,7 +441,6 @@ async function handleLogin(req, res) {
     recordLoginFailure(ip)
     return fail(res, 401, '用户名或密码错误')
   }
-  // 成功只清空「连续失败」计数，不清空每小时失败窗口（见 recordHourlyFailure 注释）
   loginFailures.delete(ip)
   const maxAge = Math.round(SESSION_DAYS * 24 * 60 * 60)
   const token = signSession(username, Date.now() + maxAge * 1000)

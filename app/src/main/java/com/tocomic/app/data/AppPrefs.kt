@@ -34,7 +34,6 @@ class AppPrefs(context: Context) {
         get() = prefs.getString("import_conflict_mode", null)
         set(value) = prefs.edit().putString("import_conflict_mode", value).apply()
 
-    /** 界面配色：warm（默认暖橙）/ moss（苔笺）/ indigo（靛笺）。 */
     var themePalette: String
         get() = prefs.getString("theme_palette", "warm") ?: "warm"
         set(value) = prefs.edit().putString("theme_palette", value).apply()

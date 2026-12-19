@@ -9,7 +9,6 @@ import java.net.URLEncoder
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
-/** 云端返回的失败类别，UI 依此决定提示文案。 */
 enum class CloudFailure {
     Network,
     Unauthorized,
@@ -25,7 +24,6 @@ enum class CloudFailure {
 
 class CloudSyncException(val failure: CloudFailure, val revision: Int = 0) : Exception(failure.name)
 
-/** 活动的四个描述字段，与快照一起同步。 */
 data class ActivityMeta(
     val title: String,
     val subtitle: String,
@@ -33,7 +31,6 @@ data class ActivityMeta(
     val note: String
 )
 
-/** 云端返回的一份活动内容。 */
 data class RemoteActivity(
     val activityId: String,
     val role: CloudRoleValue,
@@ -147,7 +144,6 @@ object CloudSyncApi {
         snapshot = body.optString("snapshot")
     )
 
-    /** 新设备领取同步身份；已存在身份的客户端会拿到 409，由调用方换新身份重试。 */
     suspend fun ensureIdentity(clientId: String): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val response = execute("POST", "/identity", JSONObject().apply { put("clientId", clientId) })

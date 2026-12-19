@@ -9,12 +9,6 @@ import com.tocomic.app.model.TripSnapshot
 import org.json.JSONArray
 import org.json.JSONObject
 
-/**
- * 快照的 JSON 编解码与合并规则。
- *
- * 这里全部是纯函数，不依赖 Android Context，因此可以在 JVM 单测里直接验证
- * 「导出是否保住收藏」「导入是否会把已有收藏清零」这类语义。
- */
 object SnapshotCodec {
     const val VERSION = 6
     const val MAX_IMPORT_ITEMS = 10_000
@@ -58,8 +52,6 @@ object SnapshotCodec {
             .ifBlank { "booth" }
         return "custom-$hall-$code-$slug"
     }
-
-    // ---------- 编码 ----------
 
     fun encode(snapshot: TripSnapshot): JSONObject {
         val items = JSONArray()
@@ -120,7 +112,6 @@ object SnapshotCodec {
             put("customBooths", customBooths)
             put("booths", booths)
             put("halls", halls)
-            // v6 起携带项目信息，供「在主页导入完整项目」还原项目名
             snapshot.project?.let { project ->
                 put("project", JSONObject().apply {
                     put("id", project.id)
@@ -133,10 +124,6 @@ object SnapshotCodec {
         }
     }
 
-    /**
-     * 把一份完整快照转成「自定义项目」形态：内置项目的 `booths` 数组转成 customBooths。
-     * 主页导入完整项目时，新项目没有内置展台，必须转换否则展台全部不可见。
-     */
     fun asCustomProject(snapshot: TripSnapshot): TripSnapshot {
         val existing = snapshot.customBooths.map { it.id }.toSet()
         val converted = snapshot.booths
@@ -163,7 +150,6 @@ object SnapshotCodec {
         )
     }
 
-    /** 导出时按选择过滤：不保留收藏则清空 planned；两种模式都强制把完成状态重置为未完成。 */
     fun exportFilter(snapshot: TripSnapshot, keepFavorites: Boolean): TripSnapshot {
         val exportedStates = snapshot.states.mapValues { (_, state) ->
             state.copy(
@@ -180,8 +166,6 @@ object SnapshotCodec {
         return TripSnapshot(exportedStates, exportedCustomBooths, snapshot.booths, snapshot.hallMeta, snapshot.project)
     }
 
-    // ---------- 解码 ----------
-
     fun decode(raw: String): TripSnapshot {
         if (raw.isBlank()) return TripSnapshot()
         ensureJsonShape(raw)
@@ -189,7 +173,6 @@ object SnapshotCodec {
         val statesArray = root.optJSONArray("items") ?: JSONArray()
         val customBoothsArray = root.optJSONArray("customBooths") ?: JSONArray()
         val boothsArray = root.optJSONArray("booths") ?: JSONArray()
-        // v5 才有 halls；v4 及更老的文件没有这个键，按空表处理，保持向后兼容
         val hallsArray = root.optJSONArray("halls") ?: JSONArray()
         if (maxOf(statesArray.length(), customBoothsArray.length(), boothsArray.length(), hallsArray.length()) > MAX_IMPORT_ITEMS) {
             error("import file has too many entries")
@@ -205,7 +188,6 @@ object SnapshotCodec {
         )
     }
 
-    // v6 才有 project；更老的文件没有这个键，返回 null（主页导入时回落默认名称）
     private fun parseProject(item: JSONObject?): ProjectSpec? {
         if (item == null) return null
         val title = normalizePunctuation(item.optString("title", "")).trim().take(100)
@@ -332,14 +314,6 @@ object SnapshotCodec {
         return result
     }
 
-    // ---------- 归一化 ----------
-
-    /**
-     * 清理旧版 CPP 导入写进备注的活动名与入场时间。
-     *
-     * 只处理带 CPP 来源链接的备注（说明是导入生成的），用户手写的备注一律原样返回。
-     * 幂等：清理过的内容再调用结果不变。
-     */
     fun stripLegacyImportNote(note: String): String {
         if (note.isBlank() || !note.contains(CPP_SOURCE_MARK)) return note
         return note.split('\n')
@@ -416,22 +390,12 @@ object SnapshotCodec {
         }
     }
 
-    // ---------- 合并 ----------
-
-    /**
-     * 「保留已有数据」的合并语义：**永不减少收藏**。
-     *
-     * 旧实现直接 `previous.copy(planned = incoming.planned)`，导入一份没有收藏的文件
-     * 就会把本地收藏清零，正是「导入后收藏消失」的根因。
-     * 现在改成并集：本地已有的收藏一定保留，导入里带收藏的再补上。
-     */
     fun mergeKeepExisting(previous: BoothState, incoming: BoothState): BoothState =
         previous.copy(
             planned = previous.planned || incoming.planned,
             planOrder = if (incoming.planned) minOf(previous.planOrder, incoming.planOrder) else previous.planOrder
         )
 
-    /** 自定义展台同样不允许被导入清掉收藏。 */
     fun mergeKeepExisting(previous: CustomBooth, incoming: CustomBooth): CustomBooth =
         previous.copy(
             planned = previous.planned || incoming.planned,

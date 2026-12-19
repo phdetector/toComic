@@ -21,8 +21,6 @@ class CppImportTest {
         isEnded: Boolean = true
     ) = CppEvent(id, position, eventName, circleName, enterTime, isEnded, positionName)
 
-    // ---- 真实接口返回（2026-12-06 抓取，三个 icp.red 短链的跳转目标） ----
-
     private val joined1858674 =
         """{"result":[{"eventId":7976,"position_name":"LUULUU","isend":1,"doujinshi_id":1858674,"eventName":"沪上橘香only2.0","circleId":480778,"position":"B09","circleName":"LUULUU","enterTime":"2026-10-05"},""" +
             """{"eventId":8020,"position_name":"LUULUU","isend":1,"doujinshi_id":1858674,"eventName":"第四届苏州百合Only","circleId":480778,"position":"A23","circleName":"LUULUU","enterTime":"2026-10-04"}],""" +
@@ -39,15 +37,11 @@ class CppImportTest {
     private fun exhibit(id: String, title: String, joined: String) =
         CppExhibit(id, title, CppImport.parseJoinedEvents(joined))
 
-    // ---- 短链 ----
-
     @Test
     fun shortLinkAcceptsUnderscoreAndLeadingHyphen() {
-        // 站点短码没有字符集保证：下划线、开头连字符都是合法的
         assertTrue(CppImport.isShortLink("https://icp.red/ffueBJ_yy"))
         assertTrue(CppImport.isShortLink("https://icp.red/-CrXbhIRd"))
         assertTrue(CppImport.isShortLink("https://icp.red/fozzcansz"))
-        // 用户经常直接粘没有协议头的
         assertTrue(CppImport.isShortLink("icp.red/qkSBTvItA"))
         assertTrue(CppImport.isShortLink("  https://icp.red/qkSBTvItA/  "))
         assertFalse(CppImport.isShortLink("https://www.allcpp.cn/d/1756967.do"))
@@ -66,8 +60,6 @@ class CppImportTest {
         assertNull(CppImport.exhibitIdFromUrl("https://icp.red/ffueBJ_yy"))
     }
 
-    // ---- 摊位号 ----
-
     @Test
     fun placeholderPositionCountsAsNoBoothNumber() {
         assertFalse("还没抽签的占位串", CppImport.positionIsAnnounced("摊位未抽中"))
@@ -82,18 +74,15 @@ class CppImportTest {
 
     @Test
     fun hallPrefixComesFromLeadingCjkOfPosition() {
-        // 报告里的真实摊位号样本
         assertEquals("叁", CppImport.hallIdFromPosition("叁A11叁A12"))
         assertEquals("叁", CppImport.hallIdFromPosition("叁I48"))
         assertEquals("叁", CppImport.hallIdFromPosition("叁L01叁L02"))
-        // 纯 ASCII 摊位号推不出展馆
         assertNull(CppImport.hallIdFromPosition("A11"))
         assertNull(CppImport.hallIdFromPosition(""))
     }
 
     @Test
     fun picksOneParticipationRecordSoExhibitBelongsToExactlyOneHall() {
-        // 对照样本 281927 的真实形态：跨 5 条记录
         val events = listOf(
             event("7040", "叁A11叁A12", eventName = "CP32-一期", enterTime = "2026-05-01"),
             event("7042", "叁A11叁A12", eventName = "CP32-二期", enterTime = "2026-05-04"),
@@ -103,7 +92,6 @@ class CppImportTest {
         val chosen = CppImport.chooseEvent(events)
         assertEquals("CP32-二期", chosen?.eventName)
         val exhibit = CppExhibit("281927", "某展品", events)
-        // 无论有几条记录，最终只落一个展馆
         assertEquals("叁", exhibit.hallId)
         assertEquals("叁A11叁A12", exhibit.boothCode)
     }
@@ -142,14 +130,11 @@ class CppImportTest {
 
     @Test
     fun readsPositionNameSeparatelyFromCircleName() {
-        // 1954395：摊位名「杏豆杏大杂烩」和社团名「想吃杏豆」不是一回事
         val parsed = CppImport.parseJoinedEvents(joined1954395).single()
         assertEquals("杏豆杏大杂烩", parsed.positionName)
         assertEquals("想吃杏豆", parsed.circleName)
         assertEquals("D4", parsed.position)
     }
-
-    // ---- 展品 -> 展台 ----
 
     @Test
     fun boothNameComesFromPositionNameAndTitleMovesToNote() {
@@ -164,7 +149,6 @@ class CppImportTest {
 
     @Test
     fun unannouncedPositionFallsBackToPendingCode() {
-        // 1870291：COMICUP 33 还没抽签，position 是「摊位未抽中」
         val booth = CppImport.toCustomBooth(
             exhibit("1870291", "[COJ伪角色桌LOG]某不科学的金酒狂热", joined1870291)
         )
@@ -178,7 +162,6 @@ class CppImportTest {
 
     @Test
     fun announcedPositionKeepsRawBoothCode() {
-        // 1858674：两场都结束，取入场日期更新的 B09
         val booth = CppImport.toCustomBooth(
             exhibit("1858674", "某科学的超电磁炮黑琴花嫁双闪吧唧", joined1858674)
         )
@@ -201,7 +184,6 @@ class CppImportTest {
         assertEquals("叁", booth.hallId)
         assertEquals("叁A11叁A12", booth.boothCode)
         assertEquals("百川社", booth.name)
-        // 活动名称与入场时间不写进备注
         assertFalse(booth.note.contains("CP32"))
         assertFalse(booth.note.contains("2026-05-04"))
     }
@@ -211,7 +193,6 @@ class CppImportTest {
         val booth = CppImport.toCustomBooth(CppExhibit("1756967", "图集·欢迎来到海特洛市", emptyList()))
         assertEquals(CppImport.DEFAULT_HALL_ID, booth.hallId)
         assertEquals(CppImport.PENDING_BOOTH_CODE, booth.boothCode)
-        // 没有摊位名，展台名退到展品标题
         assertEquals("图集·欢迎来到海特洛市", booth.name)
         assertTrue(booth.note.contains("暂无参展记录"))
         assertFalse("名字就是标题时不再重复写一行展品", booth.note.contains("展品:"))

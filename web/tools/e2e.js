@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// 端到端自检：临时库 + 临时端口，覆盖鉴权、校验、双账号状态隔离、级联删除、CSRF、登出、
-// 连续失败锁、同一 IP 每小时失败上限、成功登录不重置每小时窗口。
-// 用法：node tools/e2e.js        退出码非 0 即失败。
 
 const fs = require('fs')
 const os = require('os')
@@ -11,7 +8,6 @@ const { spawn } = require('child_process')
 const BASE_PORT = Number(process.env.E2E_PORT || 14551)
 const WEB_DIR = path.join(__dirname, '..')
 
-// 会被 startServer 改写，使 call()/waitForHealth() 始终指向当前实例
 let PORT = BASE_PORT
 let BASE = `http://127.0.0.1:${PORT}`
 
@@ -51,7 +47,7 @@ async function stopServers() {
   for (const server of servers) {
     try {
       fs.rmSync(server.tempDir, { recursive: true, force: true })
-    } catch (_error) { /* 忽略清理失败 */ }
+    } catch (_error) {  }
   }
 }
 
@@ -107,7 +103,7 @@ async function waitForHealth() {
     try {
       const response = await fetch(BASE + '/api/health')
       if (response.ok) return true
-    } catch (_error) { /* 还没起来 */ }
+    } catch (_error) {  }
     await sleep(250)
   }
   return false

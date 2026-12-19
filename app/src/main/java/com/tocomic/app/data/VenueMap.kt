@@ -5,20 +5,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.text.Normalizer
 
-/**
- * 场馆地图的数据与规则（纯逻辑，可 JVM 单测）。
- *
- * 底图是 CPSP 场馆图的示意重绘：**不是 CP33 的场馆图**，只是拿来当可编辑的场馆示意图用。
- * 每个项目一份配置，存在本机 SharedPreferences，不进快照、不参与云同步和导出。
- */
-
-/** 底图上的一个固定场馆块（四叶草示意图里的八个位置之一）。 */
 data class VenueSlot(
     val id: String,
     val defaultLabel: String
 )
 
-/** 用户自己添加的场馆（例如二楼开了个 1.1）。 */
 data class CustomVenue(
     val id: String,
     val label: String
@@ -26,10 +17,8 @@ data class CustomVenue(
 
 data class VenueMapState(
     val imported: Boolean = false,
-    /** 只有被改过名的底图场馆才在表里：slotId -> 新名字。 */
     val labels: Map<String, String> = emptyMap(),
     val customVenues: List<CustomVenue> = emptyList(),
-    /** 未设置就是 null：应用不预设、也不推荐走哪个门。 */
     val entryGate: String? = null,
     val exitGate: String? = null
 )
@@ -40,7 +29,6 @@ data class MapGate(
     val id: String,
     val label: String,
     val kind: GateKind,
-    /** 在 1:1 画布上的相对位置（0..1）。 */
     val fx: Float,
     val fy: Float
 )
@@ -51,7 +39,6 @@ object VenueMapData {
     const val DISCLAIMER =
         "底图为 CPSP 场馆图的示意重绘，不是 CP33 的场馆图，也不代表本场实际开放情况；场馆名称与出入口都可自行修改，请以现场为准。"
 
-    /** 默认 8 个场馆块，名字按参考图的小徽标：1.1~4.1、8.1 同人馆，5.1/6.1 企业馆；7 号馆原图未标注，占位叫「7号馆」。 */
     val slots: List<VenueSlot> = listOf(
         VenueSlot("h1", "1.1 同人馆"),
         VenueSlot("h2", "2.1 同人馆"),
@@ -63,10 +50,6 @@ object VenueMapData {
         VenueSlot("h8", "8.1 同人馆")
     )
 
-    /**
-     * 出入口。只保留参考图里的「哪个门叫什么、在哪个方位」；
-     * 接驳车、停车场、散场高峰 15:00 开关、馆间通道这些细说明一律不抄进来。
-     */
     val gates: List<MapGate> = listOf(
         MapGate("entry-staff", "常服摊主入口", GateKind.Entry, 0.50f, 0.085f),
         MapGate("entry-vip", "VIP入口", GateKind.Entry, 0.955f, 0.16f),
@@ -99,7 +82,6 @@ object VenueMapRules {
     fun labelOf(state: VenueMapState, slot: VenueSlot): String =
         state.labels[slot.id]?.takeIf { it.isNotBlank() } ?: slot.defaultLabel
 
-    /** 改名；清空或改回默认名都等于恢复默认。 */
     fun renameVenue(state: VenueMapState, slotId: String, raw: String): VenueMapState {
         val slot = slotById(slotId) ?: return state
         val label = sanitizeLabel(raw)
@@ -145,8 +127,6 @@ object VenueMapRules {
         return state.copy(exitGate = valid)
     }
 
-    // ---------- 馆名匹配（「小圆点」定位用） ----------
-
     private val CN_DIGIT: Map<Char, Char> = mapOf(
         '〇' to '0', '零' to '0', '一' to '1', '二' to '2', '三' to '3', '四' to '4', '五' to '5',
         '六' to '6', '七' to '7', '八' to '8', '九' to '9',
@@ -156,10 +136,6 @@ object VenueMapRules {
     private val LEADING_CODE = Regex("^\\d+(?:\\.\\d+)?")
     private val HALL_SUFFIXES = listOf("号展厅", "号馆", "展厅", "馆")
 
-    /**
-     * 馆名归一化：全角转半角、小写、去空白、中文数字转阿拉伯数字、去掉「号馆 / 馆 / 展厅」后缀。
-     * 例：`一号馆` -> `1`；`２.１ 同人馆` -> `2.1同人`（开头编号 2.1 会被 [venueMatchesHall] 取到）。
-     */
     fun normalizeVenueName(raw: String): String {
         val folded = Normalizer.normalize(raw, Normalizer.Form.NFKC).lowercase()
         val builder = StringBuilder()
@@ -183,11 +159,6 @@ object VenueMapRules {
 
     private fun leadingCode(normalized: String): String? = LEADING_CODE.find(normalized)?.value
 
-    /**
-     * 地图里的场馆名和主界面所选展馆是不是同一个。
-     * 归一化后相等，或任一边的开头编号（`1.1`、`5.1`…）等于另一边的归一化全文。
-     * 例：hall id `2.1` 命中「2.1 同人馆」；标题「一号馆」命中改名后的「1号馆」；`1` 不命中「1.1 同人馆」。
-     */
     fun venueMatchesHall(label: String, hallId: String, hallTitle: String): Boolean {
         val venue = normalizeVenueName(label)
         if (venue.isEmpty()) return false
@@ -264,7 +235,6 @@ object VenueMapCodec {
     }
 }
 
-/** 每个项目一份本机配置：SharedPreferences `venue_map_<projectId>`。 */
 class VenueMapStore(context: Context, projectId: String) {
     private val prefs = context.getSharedPreferences("venue_map_$projectId", Context.MODE_PRIVATE)
 

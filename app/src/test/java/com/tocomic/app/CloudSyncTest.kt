@@ -45,7 +45,6 @@ class CloudSyncTest {
         assertEquals(links, decoded)
     }
 
-    // 存的绑定如果活动 ID 不合法，一律丢弃，避免把脏数据带进同步流程
     @Test
     fun decodeDropsInvalidActivityIds() {
         val raw = """{"version":1,"links":{"p1":{"activityId":"abc","role":"owner","state":"syncing","revision":1},"p2":{"activityId":"123456789012","role":"member","state":"syncing","revision":4}}}"""

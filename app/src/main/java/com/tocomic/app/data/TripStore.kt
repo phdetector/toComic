@@ -6,12 +6,6 @@ import com.tocomic.app.model.TripSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/**
- * 单个行程项目的本地存储与文件导入导出。
- *
- * JSON 编解码与合并规则全部在 [SnapshotCodec] 里（纯函数、可单测），
- * 这里只负责 SharedPreferences / ContentResolver 的读写。
- */
 class TripStore(
     private val context: Context,
     private val projectId: String = "default"
@@ -50,7 +44,6 @@ class TripStore(
             SnapshotCodec.exportFilter(SnapshotCodec.normalize(snapshot), keepFavorites)
         ).toString(2)
 
-    /** 云同步用的原始快照 JSON：不走导出过滤（收藏与完成状态都要原样带上）。 */
     fun snapshotJson(snapshot: TripSnapshot): String =
         SnapshotCodec.encode(SnapshotCodec.normalize(snapshot)).toString()
 

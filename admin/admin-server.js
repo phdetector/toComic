@@ -4,7 +4,6 @@ const os = require('os')
 const path = require('path')
 const { spawn } = require('child_process')
 
-// 环境变量改名过渡期：TOCOMIC_ADMIN_* 优先，读不到则回退旧名 EXPO_ADMIN_*
 const envOr = (name, fallback) => {
   const legacy = name.replace(/^TOCOMIC_/, 'EXPO_')
   const value = process.env[name] || process.env[legacy]

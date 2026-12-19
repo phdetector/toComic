@@ -3,12 +3,9 @@ package com.tocomic.app.model
 data class Hall(
     val id: String,
     val title: String,
-    val subtitle: String,
-    val accent: Long
+    val subtitle: String
 )
 
-// 用户对展馆显示名称/备注的自定义。title/subtitle 都允许为空，
-// 为空时回落到展馆号与默认副标题。
 data class HallMeta(
     val title: String = "",
     val subtitle: String = ""
@@ -55,7 +52,6 @@ data class CustomBooth(
     )
 }
 
-// 导出文件里携带的项目信息，用于「在主页导入完整项目」时还原名称。
 data class ProjectSpec(
     val id: String = "",
     val title: String = "",

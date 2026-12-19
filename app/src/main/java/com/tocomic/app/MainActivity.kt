@@ -131,7 +131,6 @@ import com.tocomic.app.data.CppImport
 import com.tocomic.app.data.RemoteActivity
 import com.tocomic.app.data.SnapshotCodec
 import com.tocomic.app.data.TripStore
-import com.tocomic.app.data.ProjectData
 import com.tocomic.app.data.ProjectStore
 import com.tocomic.app.data.SuggestionApi
 import com.tocomic.app.data.SuggestionStore
@@ -153,7 +152,6 @@ import com.tocomic.app.model.HallMeta
 import com.tocomic.app.model.ProjectSpec
 import com.tocomic.app.model.TripSnapshot
 import com.tocomic.app.model.TripTab
-import com.tocomic.app.model.ProjectOverrides
 import com.tocomic.app.model.SortMode
 import com.tocomic.app.model.Suggestion
 import com.tocomic.app.ui.ToComicTheme
@@ -173,14 +171,11 @@ import java.util.Locale
 
 private enum class FileMode { Export, Import }
 
-// 「提交建议 / 我的建议」两个入口暂时关闭（只是隐藏设置页的两行，弹窗、接口、服务端都还在）。
-// 要重新开放，把这里改回 true 即可。
 private const val SUGGESTION_ENTRY_ENABLED = false
 
 private enum class ImportConflict { KeepExisting, OverwriteWithNotes, OverwriteWithoutNotes }
 
 class MainActivity : ComponentActivity() {
-    // 由 ACTION_SEND / ACTION_VIEW 送进来的行程文件；导入后置空
     private val incomingShare = mutableStateOf<Uri?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -213,8 +208,7 @@ private fun extractSharedUri(intent: Intent?): Uri? {
     if (intent == null) return null
     return when (intent.action) {
         Intent.ACTION_SEND -> {
-            // 先按 Parcelable 取再安全转换：个别应用会把 EXTRA_STREAM 塞成别的类型，
-            // 直接写 <Uri> 泛型会在运行期抛 ClassCastException。
+            // EXTRA_STREAM 可能被别的应用塞成非 Uri，先按 Parcelable 取再安全转换
             @Suppress("DEPRECATION")
             val stream = intent.getParcelableExtra<Parcelable>(Intent.EXTRA_STREAM)
             (stream as? Uri) ?: intent.data
@@ -234,8 +228,6 @@ private fun AppRoot(
     val scope = rememberCoroutineScope()
     val projectStore = remember { ProjectStore(context) }
     val customProjects = remember { mutableStateListOf<TripProject>() }
-    val deletedBuiltInIds = remember { mutableStateListOf<String>() }
-    val builtInOverrides = remember { mutableStateMapOf<String, ProjectOverrides>() }
     var selectedProjectId by remember { mutableStateOf<String?>(null) }
     var showAddProject by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
@@ -265,8 +257,7 @@ private fun AppRoot(
         else -> "操作失败，请检查网络"
     }
 
-    // 主页导入完整项目：文件里带项目名就用它新建一个项目；项目 id 与已有项目冲突时不复用。
-    // 必须注册在下面的声明弹窗提前 return 之前，否则 Composable 调用顺序会变。
+    // 须在声明弹窗提前 return 之前注册，否则 Composable 调用顺序会变
     val projectImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             val loaded = runCatching { TripStore(context, "__project_import__").importFrom(uri) }
@@ -277,7 +268,7 @@ private fun AppRoot(
             }
             val spec = snapshot.project
             val title = spec?.title?.takeIf { it.isNotBlank() } ?: "导入的项目"
-            val takenIds = ProjectData.projects.map { it.id }.toSet() + customProjects.map { it.id }.toSet()
+            val takenIds = customProjects.map { it.id }.toSet()
             val newId = spec?.id?.takeIf { it.isNotBlank() && it !in takenIds }
                 ?: "custom-${System.currentTimeMillis()}"
             customProjects.add(
@@ -286,17 +277,10 @@ private fun AppRoot(
                     title = title,
                     subtitle = spec?.subtitle.orEmpty(),
                     year = spec?.year.orEmpty(),
-                    note = spec?.note.orEmpty(),
-                    halls = emptyList(),
-                    booths = emptyList()
+                    note = spec?.note.orEmpty()
                 )
             )
-            projectStore.saveProjects(
-                customProjects.toList(),
-                deletedBuiltInIds.toSet(),
-                builtInOverrides.toMap()
-            )
-            // 内置展台转成自定义展台，否则新项目里看不到任何展台
+            projectStore.saveProjects(customProjects.toList())
             TripStore(context, newId).saveSnapshotCommitted(SnapshotCodec.asCustomProject(snapshot))
             Toast.makeText(context, "已导入项目「$title」", Toast.LENGTH_LONG).show()
         }
@@ -317,43 +301,16 @@ private fun AppRoot(
         return
     }
 
-    val allProjects = remember(
-        customProjects.toList(),
-        deletedBuiltInIds.toSet(),
-        builtInOverrides.toMap()
-    ) {
-        ProjectData.projects
-            .filter { it.id !in deletedBuiltInIds }
-            .map { builtIn ->
-                val override = builtInOverrides[builtIn.id]
-                if (override == null) {
-                    builtIn
-                } else {
-                    builtIn.copy(
-                        title = override.title,
-                        subtitle = override.subtitle,
-                        year = override.year,
-                        note = override.note
-                    )
-                }
-            } + customProjects
-    }
+    val allProjects: List<TripProject> = customProjects
     val project = selectedProjectId?.let { id -> allProjects.firstOrNull { it.id == id } }
     val menuProject = projectMenuId?.let { id -> allProjects.firstOrNull { it.id == id } }
 
     fun persistProjects() {
-        projectStore.saveProjects(
-            customProjects.toList(),
-            deletedBuiltInIds.toSet(),
-            builtInOverrides.toMap()
-        )
+        projectStore.saveProjects(customProjects.toList())
     }
 
     LaunchedEffect(Unit) {
-        val state = projectStore.loadProjectState()
-        customProjects.addAll(state.customProjects)
-        deletedBuiltInIds.addAll(state.deletedBuiltInIds)
-        builtInOverrides.putAll(state.overrides)
+        customProjects.addAll(projectStore.loadProjects())
     }
 
     LaunchedEffect(Unit) {
@@ -370,8 +327,6 @@ private fun AppRoot(
         updateInfo = messages.update?.takeIf { it.versionCode > currentVersionCode }
     }
 
-    // 收到外部分享来的行程文件：只有一个项目时直接进去，否则提示先打开项目。
-    // 多项目时不丢弃这份分享，等用户打开任意项目后再导入。
     val sharedUri = incomingShare.value
     LaunchedEffect(sharedUri, allProjects.size) {
         if (sharedUri == null || selectedProjectId != null) return@LaunchedEffect
@@ -412,19 +367,14 @@ private fun AppRoot(
             sharedUri = sharedUri,
             onSharedUriConsumed = { incomingShare.value = null },
             onRemoteMeta = { meta ->
-                if (ProjectData.projects.any { it.id == project.id }) {
-                    builtInOverrides[project.id] =
-                        ProjectOverrides(meta.title, meta.subtitle, meta.year, meta.note)
-                } else {
-                    val index = customProjects.indexOfFirst { it.id == project.id }
-                    if (index >= 0) {
-                        customProjects[index] = customProjects[index].copy(
-                            title = meta.title,
-                            subtitle = meta.subtitle,
-                            year = meta.year,
-                            note = meta.note
-                        )
-                    }
+                val index = customProjects.indexOfFirst { it.id == project.id }
+                if (index >= 0) {
+                    customProjects[index] = customProjects[index].copy(
+                        title = meta.title,
+                        subtitle = meta.subtitle,
+                        year = meta.year,
+                        note = meta.note
+                    )
                 }
                 persistProjects()
                 cloudLinks = cloudStore.loadLinks()
@@ -446,9 +396,7 @@ private fun AppRoot(
                     title = title,
                     subtitle = subtitle,
                     year = year,
-                    note = note,
-                    halls = emptyList(),
-                    booths = emptyList()
+                    note = note
                 )
                 customProjects.add(newProject)
                 persistProjects()
@@ -465,23 +413,14 @@ private fun AppRoot(
             onDismiss = { editingProject = null },
             onJoin = {},
             onSave = { title, year, subtitle, note ->
-                if (ProjectData.projects.any { it.id == target.id }) {
-                    builtInOverrides[target.id] = ProjectOverrides(
+                val index = customProjects.indexOfFirst { it.id == target.id }
+                if (index >= 0) {
+                    customProjects[index] = customProjects[index].copy(
                         title = title,
                         subtitle = subtitle,
                         year = year,
                         note = note
                     )
-                } else {
-                    val index = customProjects.indexOfFirst { it.id == target.id }
-                    if (index >= 0) {
-                        customProjects[index] = customProjects[index].copy(
-                            title = title,
-                            subtitle = subtitle,
-                            year = year,
-                            note = note
-                        )
-                    }
                 }
                 persistProjects()
                 editingProject = null
@@ -514,10 +453,7 @@ private fun AppRoot(
                 projectMenuId = null
                 scope.launch {
                     val store = TripStore(context, target.id)
-                    // 内置项目的展台放在 ProjectData 里，快照里没有，上传时补进去
-                    val snapshot = store.loadSnapshot().let { loaded ->
-                        if (loaded.booths.isEmpty()) loaded.copy(booths = target.booths) else loaded
-                    }
+                    val snapshot = store.loadSnapshot()
                     val meta = ActivityMeta(target.title, target.subtitle, target.year, target.note)
                     CloudSyncManager.upload(cloudIdentity, cloudStore, target.id, meta, store.snapshotJson(snapshot))
                         .onSuccess { activityId ->
@@ -578,9 +514,7 @@ private fun AppRoot(
                             title = remote.title.ifBlank { "云端活动" },
                             subtitle = remote.subtitle,
                             year = remote.year,
-                            note = remote.note,
-                            halls = emptyList(),
-                            booths = emptyList()
+                            note = remote.note
                         )
                     )
                     persistProjects()
@@ -607,14 +541,10 @@ private fun AppRoot(
             project = target,
             onDismiss = { deletingProject = null },
             onConfirm = {
+                val index = customProjects.indexOfFirst { it.id == target.id }
+                if (index >= 0) customProjects.removeAt(index)
+                TripStore(context, target.id).clear()
                 VenueMapStore(context, target.id).clear()
-                if (ProjectData.projects.any { it.id == target.id }) {
-                    if (target.id !in deletedBuiltInIds) deletedBuiltInIds.add(target.id)
-                } else {
-                    val index = customProjects.indexOfFirst { it.id == target.id }
-                    if (index >= 0) customProjects.removeAt(index)
-                    TripStore(context, target.id).clear()
-                }
                 persistProjects()
                 deletingProject = null
             }
@@ -718,19 +648,53 @@ private fun ProjectHome(
                     }
                 }
             }
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                items(projects, key = { it.id }) { project ->
-                    ProjectCard(
-                        project = project,
-                        cloudState = CloudSyncManager.statusOf(cloudLinks[project.id]),
-                        onClick = { onOpen(project.id) },
-                        onLongClick = { onLongPress(project.id) }
-                    )
+            if (projects.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "还没有项目",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "点击“+ 添加项目”",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = onAddProject,
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier.padding(top = 6.dp)
+                        ) {
+                            Icon(painterResource(R.drawable.ic_add), contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("添加项目")
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    items(projects, key = { it.id }) { project ->
+                        ProjectCard(
+                            project = project,
+                            cloudState = CloudSyncManager.statusOf(cloudLinks[project.id]),
+                            onClick = { onOpen(project.id) },
+                            onLongClick = { onLongPress(project.id) }
+                        )
+                    }
                 }
             }
         }
@@ -816,7 +780,6 @@ private fun SettingsScreen(
                         )
                     }
                 }
-                // 配色三选一：暖橙（默认）/ 苔笺（绿）/ 靛笺（靛蓝）
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(8.dp),
@@ -875,7 +838,6 @@ private fun SettingsScreen(
                         )
                     }
                 }
-                // 「提交建议 / 我的建议」两个入口暂时关闭（SUGGESTION_ENTRY_ENABLED = false）
                 if (SUGGESTION_ENTRY_ENABLED) {
                 Surface(
                     modifier = Modifier
@@ -1107,7 +1069,6 @@ private fun MySuggestionsScreen(onBack: () -> Unit) {
                         SuggestionCard(suggestion)
                     }
 
-
                 }
             }
         }
@@ -1138,9 +1099,7 @@ private suspend fun saveExportToDownloads(context: Context, projectId: String, j
         }.isSuccess
     }
 
-// 分享走系统分享面板。MIME 用 */* 而不是 application/json：
-// 声明接收 application/json 的应用极少，用严格类型会让分享面板几乎是空的，
-// 表现出来就是「点了分享没反应」。文件本身仍是 .json，接收方靠 Uri 的 MIME 与后缀识别。
+// 声明接收 application/json 的应用很少，用 */* 分享面板才有接收方
 private const val EXPORT_SHARE_MIME = "*/*"
 
 private suspend fun shareExportFile(context: Context, projectId: String, json: String): Boolean {
@@ -1349,7 +1308,6 @@ private fun formatSuggestionTime(timestamp: Long): String {
     }.getOrDefault("")
 }
 
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SuggestionDialog(
@@ -1440,8 +1398,6 @@ private fun SuggestionDialog(
         }
     }
 }
-
-
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -1624,8 +1580,6 @@ private fun DeclarationDialog(onDecline: () -> Unit, onAccept: () -> Unit) {
     }
 }
 
-
-
 @Composable
 private fun ActionRow(
     icon: Int,
@@ -1750,7 +1704,6 @@ private fun DeleteProjectConfirm(
     }
 }
 
-
 @Composable
 private fun TripAppScreen(
     project: TripProject,
@@ -1769,10 +1722,8 @@ private fun TripAppScreen(
     val snackbar = remember { SnackbarHostState() }
     val states = remember(project.id) { mutableStateMapOf<String, BoothState>() }
     val customBooths = remember(project.id) { mutableStateListOf<CustomBooth>() }
-    // 用户自定义的展馆显示名称/备注，按 hallId 持久化在本项目的快照里
     val hallMeta = remember(project.id) { mutableStateMapOf<String, HallMeta>() }
-    val officialBoothIds = remember(project.id) { project.booths.map { it.id }.toSet() }
-    var currentHall by remember(project.id) { mutableStateOf(project.halls.firstOrNull()) }
+    var currentHall by remember(project.id) { mutableStateOf<Hall?>(null) }
     var currentTab by remember(project.id) { mutableStateOf(TripTab.Overview) }
     var query by remember(project.id) { mutableStateOf("") }
     var searching by remember(project.id) { mutableStateOf(false) }
@@ -1784,7 +1735,6 @@ private fun TripAppScreen(
     var pendingAddBooth by remember(project.id) { mutableStateOf<CustomBooth?>(null) }
     var sortMode by remember(project.id) { mutableStateOf(SortMode.Default) }
 
-    // 场馆地图（每项目一份本机配置；没在主页长按「导入地图」之前，顶栏不出现地图图标）
     val mapStore = remember(project.id) { VenueMapStore(context, project.id) }
     var mapState by remember(project.id) { mutableStateOf(mapStore.load()) }
     var showMap by remember(project.id) { mutableStateOf(false) }
@@ -1798,9 +1748,7 @@ private fun TripAppScreen(
         TripSnapshot(
             states = states.toMap(),
             customBooths = customBooths.toList(),
-            booths = project.booths,
             hallMeta = hallMeta.toMap(),
-            // 导出时带上项目信息，主页导入完整项目时用它还原项目名
             project = ProjectSpec(
                 id = project.id,
                 title = project.title,
@@ -1812,7 +1760,6 @@ private fun TripAppScreen(
 
     fun activityMeta() = ActivityMeta(project.title, project.subtitle, project.year, project.note)
 
-    // 本地保存后延迟 1.2 秒推送，避免连续操作打出一串请求
     fun scheduleCloudPush() {
         pushJob?.cancel()
         pushJob = scope.launch {
@@ -1885,7 +1832,6 @@ private fun TripAppScreen(
         hallMeta.putAll(snapshot.hallMeta)
     }
 
-    // 云同步：进入项目先等一下再拉，之后前台每 20 秒拉一次；有新版本就整体替换并写回本地
     LaunchedEffect(project.id) {
         delay(1200)
         while (true) {
@@ -1908,8 +1854,7 @@ private fun TripAppScreen(
     }
 
     var importKeepFavorites by remember(project.id) { mutableStateOf(true) }
-    // 「保存到下载目录」在 API≤28 需要先申请权限，回调里必须用本次导出时的选择，
-    // 不能复用 importKeepFavorites（那是上一次导入的选择，会串味）
+    // 权限回调里要用本次导出时的选择，不能复用 importKeepFavorites
     var exportKeepFavorites by remember(project.id) { mutableStateOf(true) }
     var pendingImport by remember(project.id) { mutableStateOf<TripSnapshot?>(null) }
     var showImportConflict by remember(project.id) { mutableStateOf(false) }
@@ -1920,7 +1865,7 @@ private fun TripAppScreen(
 
     fun applyImported(imported: TripSnapshot, conflict: ImportConflict) {
         imported.booths.forEach { booth ->
-            if (booth.id !in officialBoothIds && customBooths.none { it.id == booth.id }) {
+            if (customBooths.none { it.id == booth.id }) {
                 val importedState = imported.states[booth.id] ?: BoothState()
                 customBooths.add(
                     CustomBooth(
@@ -1938,13 +1883,12 @@ private fun TripAppScreen(
                 )
             }
         }
-        val validStateIds = officialBoothIds + customBooths.map { it.id }
+        val validStateIds = customBooths.map { it.id }.toSet()
         when (conflict) {
             ImportConflict.KeepExisting -> {
                 imported.states.forEach { (id, state) ->
                     if (id in validStateIds) {
                         val previous = states[id]
-                        // 合并语义：本地已有的收藏一定保留，导入里带收藏的再补上（绝不减少收藏）
                         val merged = if (previous == null) state else SnapshotCodec.mergeKeepExisting(previous, state)
                         states[id] = merged
                         syncCustomBoothState(id, merged)
@@ -1958,7 +1902,6 @@ private fun TripAppScreen(
                         customBooths[index] = SnapshotCodec.mergeKeepExisting(customBooths[index], booth)
                     }
                 }
-                // 展馆改名：保留本地已有的，只补本地没有的
                 imported.hallMeta.forEach { (hallId, meta) ->
                     if (hallId !in hallMeta) hallMeta[hallId] = meta
                 }
@@ -1992,10 +1935,8 @@ private fun TripAppScreen(
                 imported.hallMeta.forEach { (hallId, meta) -> hallMeta[hallId] = meta }
             }
         }
-        // 兜底：导入后如果某条状态没有对应展台（文件里 booths 缺该条目），它在计划/总览里都会消失。
-        // 这里补一个自定义展台，保证「归属计划的展台在总览里也能出现」。
         imported.states.keys
-            .filter { id -> id !in officialBoothIds && customBooths.none { it.id == id } }
+            .filter { id -> customBooths.none { it.id == id } }
             .forEach { id ->
                 val state = states[id] ?: return@forEach
                 val booth = imported.booths.firstOrNull { it.id == id }
@@ -2095,9 +2036,6 @@ private fun TripAppScreen(
         }
     }
 
-    // 从 CPP 链接导入：摊位号做展台号，摊位名做展台名；展馆按摊位号前缀归入，无摊位号进默认展馆。
-    // 每个展品只取一条参与记录，所以它永远只归属一个展馆。
-    // 同一摊位（同展馆 + 同展台号 + 同摊位名）再次导入时，把新的「展品:」行并进备注，不丢信息。
     fun importFromCppLinks(links: List<String>) {
         scope.launch {
             var added = 0
@@ -2148,13 +2086,11 @@ private fun TripAppScreen(
         }
     }
 
-    // 用 */* 而不是 application/json：WeChat / 文件管理器 常把 .json 报成
-    // application/octet-stream，用严格类型会把这些文件过滤成不可选。
+    // WeChat / 文件管理器常把 .json 报成 application/octet-stream，严格类型会让文件不可选
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) importFromUri(uri)
     }
 
-    // 由其他应用分享进来的行程文件（ACTION_SEND / ACTION_VIEW）
     LaunchedEffect(sharedUri) {
         if (sharedUri != null) {
             onSharedUriConsumed()
@@ -2163,11 +2099,11 @@ private fun TripAppScreen(
     }
 
     val allHalls by remember(project.id) {
-        derivedStateOf { buildHalls(project.halls, customBooths, hallMeta) }
+        derivedStateOf { buildHalls(customBooths, hallMeta) }
     }
     val items by remember(project.id, currentHall, currentTab, query, sortMode) {
         derivedStateOf {
-            buildList(allHalls, project.booths, currentHall?.id, currentTab, query, sortMode, states, customBooths)
+            buildList(allHalls, currentHall?.id, currentTab, query, sortMode, states, customBooths)
         }
     }
 
@@ -2189,7 +2125,7 @@ private fun TripAppScreen(
                 searching = searching,
                 query = query,
                 sortMode = sortMode,
-                emptyHallLabel = if (project.halls.isEmpty()) "未设置展馆" else "全部展馆",
+                emptyHallLabel = if (allHalls.isEmpty()) "未设置展馆" else "全部展馆",
                 onQueryChange = { query = store.normalizePunctuation(it) },
                 onBackClick = onBack,
                 onHallClick = { showHallPicker = true },
@@ -2296,7 +2232,6 @@ private fun TripAppScreen(
     editingHall?.let { hall ->
         EditHallDialog(
             hall = hall,
-            builtIn = project.halls.any { it.id == hall.id },
             normalize = store::normalizePunctuation,
             onDismiss = {
                 editingHall = null
@@ -2306,7 +2241,7 @@ private fun TripAppScreen(
                 hallMeta[hall.id] = HallMeta(title, subtitle)
                 saveSnapshotCommitted()
                 if (currentHall?.id == hall.id) {
-                    currentHall = buildHalls(project.halls, customBooths.toList(), hallMeta.toMap())
+                    currentHall = buildHalls(customBooths.toList(), hallMeta.toMap())
                         .firstOrNull { it.id == hall.id }
                 }
                 editingHall = null
@@ -2439,7 +2374,6 @@ private fun TripAppScreen(
 
 private fun buildList(
     halls: List<Hall>,
-    booths: List<Booth>,
     hallId: String?,
     tab: TripTab,
     query: String,
@@ -2450,7 +2384,7 @@ private fun buildList(
     val normalized = query.trim().lowercase()
     val hallById = halls.associateBy { it.id }
     val customStates = customBooths.associate { it.id to it.asState() }
-    val allBooths = booths + customBooths.map { it.asBooth() }
+    val allBooths = customBooths.map { it.asBooth() }
     return allBooths
         .asSequence()
         .filter { query.isNotBlank() || hallId == null || it.hallId == hallId }
@@ -2542,39 +2476,24 @@ private fun nextPlanOrder(states: Map<String, BoothState>): Int =
 
 private const val DEFAULT_HALL_SUBTITLE = "自定义展馆"
 
-// 内置展馆套用用户自定义的名称/备注；留空则保持内置文案。
-private fun mergedHall(hall: Hall, meta: Map<String, HallMeta>): Hall {
-    val override = meta[hall.id] ?: return hall
-    return hall.copy(
-        title = override.title.ifBlank { hall.title },
-        subtitle = override.subtitle.ifBlank { hall.subtitle }
-    )
-}
-
-// 只为「本次出现了自定义展台」的展馆号合成一个展馆，名称取用户自定义值。
 private fun syntheticHall(hallId: String, meta: Map<String, HallMeta>): Hall {
     val override = meta[hallId]
     return Hall(
         id = hallId,
         title = override?.title.orEmpty(),
-        subtitle = override?.subtitle?.ifBlank { DEFAULT_HALL_SUBTITLE } ?: DEFAULT_HALL_SUBTITLE,
-        accent = 0xFF8D867A
+        subtitle = override?.subtitle?.ifBlank { DEFAULT_HALL_SUBTITLE } ?: DEFAULT_HALL_SUBTITLE
     )
 }
 
-// 内置展馆 + 自定义展台涉及的展馆（已与内置去重，避免同名两行）。另外把用户改过名的展馆
-// 也保留下来，避免删光该展馆下的自定义展台后改名成果丢失。
 private fun buildHalls(
-    builtIn: List<Hall>,
     customBooths: List<CustomBooth>,
     meta: Map<String, HallMeta>
 ): List<Hall> {
-    val builtInIds = builtIn.map { it.id }.toSet()
-    val extraIds = (customBooths.map { it.hallId } + meta.keys)
+    return (customBooths.map { it.hallId } + meta.keys)
         .distinct()
-        .filter { it.isNotBlank() && it !in builtInIds }
+        .filter { it.isNotBlank() }
         .sorted()
-    return builtIn.map { mergedHall(it, meta) } + extraIds.map { syntheticHall(it, meta) }
+        .map { syntheticHall(it, meta) }
 }
 
 private fun hallLabel(hall: Hall): String =
@@ -2599,8 +2518,7 @@ private fun TopBar(
     onMapClick: () -> Unit = {},
     onFileClick: () -> Unit
 ) {
-    // 顶栏本来就被 4 个图标挤得只剩 ~80dp 给展馆胶囊；要再放地图图标时把按钮统一收成 40dp，
-    // 否则胶囊会被挤到几乎看不见。
+    // LocalMinimumInteractiveComponentEnforcement 是 Boolean：关掉后 IconButton 才会是 40dp
     val buttonSize = if (mapAvailable) 40.dp else 48.dp
     val gap = if (mapAvailable) 0.dp else 2.dp
     val edge = if (mapAvailable) 8.dp else 14.dp
@@ -2608,7 +2526,6 @@ private fun TopBar(
     val iconModifier = if (mapAvailable) Modifier.size(20.dp) else Modifier
 
     Surface(color = MaterialTheme.colorScheme.background) {
-        // 这个开关是 Boolean：true 时 IconButton 强制 48dp 触控区；关掉后按钮就是 40dp 视觉尺寸。
         CompositionLocalProvider(LocalMinimumInteractiveComponentEnforcement provides !mapAvailable) {
             Row(
                 modifier = Modifier
@@ -2638,7 +2555,7 @@ private fun TopBar(
                     }
                     Capsule(
                         text = hall?.let(::hallLabel) ?: emptyHallLabel,
-                        color = hall?.let { Color(it.accent) } ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (hall != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f),
                         onClick = onHallClick
                     )
@@ -2726,7 +2643,6 @@ private fun BoothList(
     if (items.isEmpty()) {
         Box(modifier = modifier.padding(24.dp), contentAlignment = Alignment.Center) {
             Text(
-                // 区分「真的没有收藏」和「有收藏但被当前展馆过滤掉了」
                 text = when {
                     tab == TripTab.Plan && hasAnyFavorite -> "当前展馆下没有收藏, 切到「全部展馆」查看"
                     tab == TripTab.Plan -> "收藏展台后会出现在这里"
@@ -2888,7 +2804,6 @@ private fun BoothCard(
         }
     }
 
-    // 首行要放「编号胶囊 + 名字 + 三个按钮」：名字装不下时，编号和名字各占一行。
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val headerCode = if (item.booth.hallId == CppImport.DEFAULT_HALL_ID) {
@@ -2904,7 +2819,6 @@ private fun BoothCard(
             val codeWidth = textMeasurer.measure(text = headerCode, style = codeStyle).size.width
             val pillWidth = minOf(codeWidth + 28.dp.roundToPx(), 110.dp.roundToPx())
             val actionsWidth = 3 * 48.dp.roundToPx() + 4 * 6.dp.roundToPx()
-            // 卡片内容区的左右内边距 10dp 不算进约束，要自己扣掉
             nameWidth > constraints.maxWidth - 20.dp.roundToPx() - pillWidth - actionsWidth
         }
         val cardHeight = when {
@@ -2927,7 +2841,6 @@ private fun BoothCard(
                 .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // 首行按内容高度走（可能是一行，也可能是编号+名字两行），剩下的高度给时间与备注
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -2937,7 +2850,6 @@ private fun BoothCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                // 默认展馆不显示 DEFAULT 前缀；编号限宽，否则 CPP 那种长编号会把展台名挤到几乎没有宽度
                 Capsule(
                     text = headerCode,
                     color = MaterialTheme.colorScheme.primary,
@@ -2945,7 +2857,6 @@ private fun BoothCard(
                     onClick = null
                 )
                 if (stackedHeader) {
-                    // 名字在下一行独占整宽，这一行只把三个按钮顶到右边
                     Spacer(Modifier.weight(1f))
                 } else if (editing) {
                     OutlinedTextField(
@@ -2961,7 +2872,6 @@ private fun BoothCard(
                         modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
-                        // 单行 + 省略号：名字再长也不会把这一行撑破
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -3002,7 +2912,6 @@ private fun BoothCard(
                         }
                     )
                 }
-                // 编辑/保存放在这一行的最右侧
                 IconButton(
                     onClick = {
                         if (editing) {
@@ -3048,7 +2957,6 @@ private fun BoothCard(
                             modifier = Modifier.fillMaxWidth(),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
-                            // 独占一行，最多两行，再长才省略
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -3208,10 +3116,6 @@ private fun sanitizeLength(raw: String, max: Int): String = raw.take(max)
 
 private const val CPP_NOTE_MARK = "来源: https://www.allcpp.cn/"
 
-/**
- * 同一摊位的第二个展品：把新的「展品:」行并进已有备注。
- * 只处理导入生成的备注（带 CPP 来源标记），用户改写过的备注原样不动 —— 返回 null 表示没有可合并的内容。
- */
 private fun mergeCppImportNote(current: String, incoming: String): String? {
     if (current.isBlank() || !current.contains(CPP_NOTE_MARK)) return null
     val missing = incoming.split('\n')
@@ -3242,7 +3146,6 @@ private fun timePartsValid(hour: String, minute: String, allow2400: Boolean): Bo
     if (hours == 24) return allow2400 && minutes == 0
     return hours in 0..23
 }
-
 
 @Composable
 private fun Capsule(text: String, color: Color, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
@@ -3324,7 +3227,7 @@ private fun HallPicker(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(18.dp))
-                                .background(if (hall == current) Color(hall.accent).copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant)
+                                .background(if (hall == current) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant)
                                 .pressScale()
                                 .clickable { onPick(hall) }
                                 .padding(12.dp),
@@ -3364,7 +3267,6 @@ private fun HallPicker(
 @Composable
 private fun EditHallDialog(
     hall: Hall,
-    builtIn: Boolean,
     normalize: (String) -> String,
     onDismiss: () -> Unit,
     onSave: (title: String, subtitle: String) -> Unit
@@ -3399,7 +3301,7 @@ private fun EditHallDialog(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
-                text = if (builtIn) "将覆盖内置展馆的文案, 留空则恢复默认" else "留空则显示「$DEFAULT_HALL_SUBTITLE」",
+                text = "留空则显示「$DEFAULT_HALL_SUBTITLE」",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -3419,7 +3321,7 @@ private fun EditHallDialog(
                 singleLine = true,
                 shape = RoundedCornerShape(18.dp),
                 label = { Text("备注") },
-                placeholder = { Text(if (builtIn) hall.subtitle else DEFAULT_HALL_SUBTITLE) }
+                placeholder = { Text(DEFAULT_HALL_SUBTITLE) }
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -3833,7 +3735,6 @@ private fun FileMenu(
                     }
                 }
             }
-            // 分享页最下面：从 CPP 链接导入展品（按摊位号前缀归入展馆）
             FileMenuSegment(
                 label = "从 CPP 链接导入",
                 icon = R.drawable.ic_import,

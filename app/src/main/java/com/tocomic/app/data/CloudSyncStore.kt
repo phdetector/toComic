@@ -6,11 +6,6 @@ import com.tocomic.app.model.CloudRole
 import com.tocomic.app.model.CloudState
 import org.json.JSONObject
 
-/**
- * 本机的活动 ↔ 云同步绑定表（projectId -> CloudLink）。
- *
- * 编解码放在 companion 里做成纯函数，方便单测直接覆盖。
- */
 class CloudSyncStore(context: Context) {
     private val prefs = context.getSharedPreferences("tocomic_cloud", Context.MODE_PRIVATE)
 

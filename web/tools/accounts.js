@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-// 账号管理：列表 / 重置单个密码 / 重新生成 10 组。
-// 用法：
-//   node tools/accounts.js --list
-//   node tools/accounts.js --reset user03
-//   node tools/accounts.js --regen
-//   node tools/accounts.js --list --db D:\path\trip.db
 
 const args = process.argv.slice(2)
 

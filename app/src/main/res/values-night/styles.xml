@@ -3,9 +3,5 @@
     <style name="Theme.ToComic" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowActionBar">false</item>
-        <item name="android:windowLightStatusBar">false</item>
-        <item name="android:statusBarColor">#262624</item>
-        <item name="android:navigationBarColor">#262624</item>
-        <item name="android:windowBackground">#262624</item>
     </style>
 </resources>

@@ -65,10 +65,8 @@ import com.tocomic.app.data.VenueMapRules
 import com.tocomic.app.data.VenueMapState
 import com.tocomic.app.model.Hall
 
-/** 1:1 画布上的相对矩形（0..1）。 */
 private data class RelRect(val x: Float, val y: Float, val w: Float, val h: Float)
 
-// 四叶草示意图：西北 3.1/4.1，东北 2.1/1.1，西南 5.1/6.1，东南 7号馆/8.1（参照 CPSP 参考图的相对方位）。
 private val VENUE_RECTS: Map<String, RelRect> = mapOf(
     "h3" to RelRect(0.085f, 0.155f, 0.33f, 0.115f),
     "h4" to RelRect(0.085f, 0.285f, 0.33f, 0.115f),
@@ -87,12 +85,6 @@ private val CLUSTER_RECTS: List<RelRect> = listOf(
     RelRect(0.555f, 0.585f, 0.39f, 0.285f)
 )
 
-/**
- * 场馆地图页。
- * - 底图是 CPSP 场馆图的示意重绘（不是 CP33 的图），顶部有说明。
- * - 场馆名可改、可加自定义场馆；出入口由用户自己选，默认未设置。
- * - 主界面当前所选展馆与某个场馆同名时，那块上画一个小圆点。
- */
 @Composable
 fun VenueMapScreen(
     state: VenueMapState,
@@ -165,7 +157,6 @@ fun VenueMapScreen(
                 }
             }
 
-            // 说明：这是 CPSP 的场馆图，不是现在准备的 CP33
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = colors.surfaceVariant.copy(alpha = 0.6f),
@@ -186,7 +177,6 @@ fun VenueMapScreen(
                 }
             }
 
-            // 出入口：只由用户自己选，默认未设置
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 GateChip(
                     label = "入口",
@@ -379,18 +369,15 @@ private fun MapCard(
             val boxW = maxWidth
             val boxH = maxHeight
 
-            // 底：北广场、四个簇、中央广场、出入口标记
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
-                // 北广场
                 drawRoundRect(
                     color = colors.surfaceVariant,
                     topLeft = Offset(w * 0.30f, h * 0.012f),
                     size = Size(w * 0.40f, h * 0.05f),
                     cornerRadius = CornerRadius(w * 0.025f)
                 )
-                // 四个簇的底色
                 CLUSTER_RECTS.forEach { r ->
                     drawRoundRect(
                         color = colors.surfaceVariant.copy(alpha = 0.5f),
@@ -399,11 +386,9 @@ private fun MapCard(
                         cornerRadius = CornerRadius(w * 0.045f)
                     )
                 }
-                // 中央广场
                 val center = Offset(w * 0.5f, h * 0.5f)
                 drawCircle(color = colors.surfaceVariant.copy(alpha = 0.55f), radius = w * 0.105f, center = center)
                 drawCircle(color = colors.outlineVariant, radius = w * 0.105f, center = center, style = Stroke(width = 1.dp.toPx()))
-                // 出入口小圆标记
                 VenueMapData.gates.forEach { gate ->
                     val selected = gate.id == state.entryGate || gate.id == state.exitGate
                     val gateColor = if (gate.kind == GateKind.Entry) colors.primary else colors.tertiary
@@ -419,7 +404,6 @@ private fun MapCard(
                 }
             }
 
-            // 北广场文字
             Box(
                 modifier = Modifier
                     .offset(x = boxW * 0.30f, y = boxH * 0.012f)
@@ -437,7 +421,6 @@ private fun MapCard(
                 Text("中央广场", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
             }
 
-            // 门口上的「入 / 出」字
             VenueMapData.gates.forEach { gate ->
                 val selected = gate.id == state.entryGate || gate.id == state.exitGate
                 val gateColor = if (gate.kind == GateKind.Entry) colors.primary else colors.tertiary
@@ -453,12 +436,15 @@ private fun MapCard(
                         fontSize = 9.sp,
                         lineHeight = 10.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (selected) Color.White else gateColor
+                        color = if (selected) {
+                            if (gate.kind == GateKind.Entry) colors.onPrimary else colors.onTertiary
+                        } else {
+                            gateColor
+                        }
                     )
                 }
             }
 
-            // 八个场馆块（可点，改名 / 显示小圆点）
             VenueMapData.slots.forEach { slot ->
                 val rect = VENUE_RECTS[slot.id] ?: return@forEach
                 val matched = slot.id in matchedSlots
