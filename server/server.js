@@ -317,8 +317,11 @@ const ADMIN_TOKEN_TTL_MS = 30 * 60 * 1000
 const ADMIN_TOKEN_RENEW_MS = 5 * 60 * 1000
 const ADMIN_LOGIN_MAX_FAILURES = 5
 const ADMIN_LOGIN_LOCK_MS = 15 * 60 * 1000
+const ADMIN_LOGIN_RATE_WINDOW_MS = 60 * 1000
+const ADMIN_LOGIN_RATE_MAX = 10
 const adminTokens = new Map()
 const adminLoginFailures = new Map()
+const adminLoginRecent = new Map()
 
 function adminEnv(name, fallback) {
   const legacy = name.replace(/^TOCOMIC_/, 'EXPO_')
@@ -383,6 +386,23 @@ function recordLoginFailure(ip) {
 
 function clearLoginFailures(ip) {
   adminLoginFailures.delete(ip)
+}
+
+function allowAdminLoginAttempt(ip) {
+  const now = Date.now()
+  const recent = (adminLoginRecent.get(ip) || []).filter(time => now - time < ADMIN_LOGIN_RATE_WINDOW_MS)
+  if (recent.length >= ADMIN_LOGIN_RATE_MAX) {
+    adminLoginRecent.set(ip, recent)
+    return false
+  }
+  recent.push(now)
+  adminLoginRecent.set(ip, recent)
+  if (adminLoginRecent.size > 10000) {
+    for (const [key, times] of adminLoginRecent) {
+      if (!times.some(time => now - time < ADMIN_LOGIN_RATE_WINDOW_MS)) adminLoginRecent.delete(key)
+    }
+  }
+  return true
 }
 
 function updateSuggestion(id, patch) {
@@ -909,7 +929,11 @@ const adminServer = http.createServer((req, res) => {
 
   if (req.method === 'POST' && pathname === '/admin/login') {
     readBody(req, res, raw => {
-      const ip = String(req.socket.remoteAddress || '').slice(0, 100)
+      const ip = clientAddress(req)
+      if (!allowAdminLoginAttempt(ip)) {
+        send(res, 429, { ok: false, error: 'too many attempts' })
+        return
+      }
       const attempts = loginAttempts(ip)
       if (attempts.lockedUntil > Date.now()) {
         send(res, 429, { ok: false, error: 'too many attempts' })

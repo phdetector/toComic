@@ -34,6 +34,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -171,7 +172,7 @@ import java.util.Locale
 
 private enum class FileMode { Export, Import }
 
-private const val SUGGESTION_ENTRY_ENABLED = false
+private const val SUGGESTION_ENTRY_ENABLED = true
 
 private enum class ImportConflict { KeepExisting, OverwriteWithNotes, OverwriteWithoutNotes }
 
@@ -933,10 +934,47 @@ private fun SettingsScreen(
                             intro = "主要开发",
                             imageRes = R.drawable.deepseek
                         )
-                        CreditRow(
-                            name = "opus5",
-                            intro = "安全和钱包最严厉的父亲",
-                            imageRes = R.drawable.claude
+                    }
+                }
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pressScale()
+                        .clickable {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(
+                                        Intent.ACTION_VIEW,
+                                        Uri.parse("https://github.com/phdetector/toComic")
+                                    )
+                                )
+                            }.onFailure {
+                                Toast.makeText(context, "无法打开浏览器", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(text = "开发地址", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                text = "github.com/phdetector/toComic",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            painterResource(R.drawable.ic_chevron_right),
+                            contentDescription = "项目 GitHub 地址",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -1428,13 +1466,15 @@ private fun ProjectCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
+    val shape = RoundedCornerShape(16.dp)
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .shadow(1.dp, RoundedCornerShape(8.dp))
-            .clip(RoundedCornerShape(8.dp))
+            .shadow(1.dp, shape)
+            .clip(shape)
             .pressScale()
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        shape = shape,
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
@@ -2210,6 +2250,22 @@ private fun TripAppScreen(
                     syncCustomBoothState(ui.booth.id, next)
                 }
                 saveSnapshot()
+            },
+            onDelete = { booth ->
+                val next = SnapshotCodec.withoutBooth(currentSnapshot(), booth.id)
+                customBooths.clear()
+                customBooths.addAll(next.customBooths)
+                states.clear()
+                states.putAll(next.states)
+                val selected = currentHall
+                if (selected != null) {
+                    currentHall = buildHalls(customBooths.toList(), hallMeta.toMap())
+                        .firstOrNull { it.id == selected.id }
+                }
+                saveSnapshot()
+                scope.launch {
+                    snackbar.showSnackbar("已删除展台 ${booth.boothCode}")
+                }
             }
         )
     }
@@ -2638,7 +2694,8 @@ private fun BoothList(
     onTogglePlan: (Booth) -> Unit,
     onToggleCompleted: (Booth) -> Unit,
     onSave: (Booth, String, String, String, String) -> Unit,
-    onMove: (Int, Int) -> Unit
+    onMove: (Int, Int) -> Unit,
+    onDelete: (Booth) -> Unit
 ) {
     if (items.isEmpty()) {
         Box(modifier = modifier.padding(24.dp), contentAlignment = Alignment.Center) {
@@ -2658,21 +2715,28 @@ private fun BoothList(
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (tab == TripTab.Plan && items.size > 1) {
+            item(key = "plan_reorder_hint") {
+                Text(
+                    text = "长按展台号拖动排序，长按卡片可删除",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                )
+            }
+        }
         itemsIndexed(items, key = { _, item -> item.booth.id }) { index, item ->
             BoothCard(
-                modifier = Modifier.then(
-                    if (tab == TripTab.Plan) {
-                        Modifier.animateItemPlacement().dragReorder(index, items.size, onMove)
-                    } else {
-                        Modifier
-                    }
-                ),
+                modifier = if (tab == TripTab.Plan) Modifier.animateItemPlacement() else Modifier,
+                dragModifier = if (tab == TripTab.Plan) Modifier.dragReorder(index, items.size, onMove) else Modifier,
+                showDragHandle = tab == TripTab.Plan,
                 item = item,
                 onTogglePlan = { onTogglePlan(item.booth) },
                 onToggleCompleted = { onToggleCompleted(item.booth) },
                 onSave = { name, note, startTime, endTime ->
                     onSave(item.booth, name, note, startTime, endTime)
-                }
+                },
+                onDelete = { onDelete(item.booth) }
             )
         }
     }
@@ -2736,15 +2800,21 @@ private fun reduceMotionEnabled(context: Context): Boolean =
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
     }.getOrDefault(false)
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BoothCard(
     modifier: Modifier,
+    dragModifier: Modifier,
+    showDragHandle: Boolean,
     item: BoothUi,
     onTogglePlan: () -> Unit,
     onToggleCompleted: () -> Unit,
-    onSave: (String, String, String, String) -> Unit
+    onSave: (String, String, String, String) -> Unit,
+    onDelete: () -> Unit
 ) {
     var editing by remember(item.booth.id) { mutableStateOf(false) }
+    var showDeleteConfirm by remember(item.booth.id) { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
     var name by remember(item.displayName) { mutableStateOf(item.displayName) }
     var note by remember(item.state.note) { mutableStateOf(item.state.note) }
     var startHour by remember(item.state.startTime.substringBefore(":")) { mutableStateOf(item.state.startTime.substringBefore(":")) }
@@ -2764,6 +2834,15 @@ private fun BoothCard(
     )
     val heartScale = remember(item.booth.id) { Animatable(1f) }
     val haptic = LocalHapticFeedback.current
+    val requestDelete: () -> Unit = {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        showDeleteConfirm = true
+    }
+    val deleteLongPressModifier = Modifier.pointerInput(editing) {
+        if (!editing) {
+            detectTapGestures(onLongPress = { requestDelete() })
+        }
+    }
     val completedColor by animateColorAsState(
         targetValue = if (item.state.completed) Color(0xFF66CCFF) else MaterialTheme.colorScheme.surfaceVariant,
         animationSpec = if (reduceMotion) tween(0) else spring(
@@ -2831,7 +2910,21 @@ private fun BoothCard(
             .fillMaxWidth()
             .height(cardHeight)
             .shadow(1.dp, RoundedCornerShape(8.dp))
-            .clip(RoundedCornerShape(8.dp)),
+            .clip(RoundedCornerShape(8.dp))
+            .then(
+                if (showDragHandle) {
+                    Modifier
+                } else {
+                    Modifier.combinedClickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = {},
+                        onLongClick = {
+                            if (!editing) requestDelete()
+                        }
+                    )
+                }
+            ),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
@@ -2853,8 +2946,11 @@ private fun BoothCard(
                 Capsule(
                     text = headerCode,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.widthIn(max = if (stackedHeader) 120.dp else 110.dp),
-                    onClick = null
+                    modifier = Modifier
+                        .widthIn(max = if (stackedHeader) 120.dp else 110.dp)
+                        .then(dragModifier),
+                    onClick = null,
+                    showDragHandle = showDragHandle
                 )
                 if (stackedHeader) {
                     Spacer(Modifier.weight(1f))
@@ -2869,7 +2965,9 @@ private fun BoothCard(
                 } else {
                     Text(
                         text = item.displayName,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .then(if (showDragHandle) deleteLongPressModifier else Modifier),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -2954,7 +3052,9 @@ private fun BoothCard(
                     } else {
                         Text(
                             text = item.displayName,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(if (showDragHandle) deleteLongPressModifier else Modifier),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 2,
@@ -2972,7 +3072,8 @@ private fun BoothCard(
                 Column(
                     modifier = Modifier
                         .width(118.dp)
-                        .fillMaxHeight(),
+                        .fillMaxHeight()
+                        .then(if (showDragHandle && !editing) deleteLongPressModifier else Modifier),
                     verticalArrangement = Arrangement.SpaceBetween,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -3041,7 +3142,10 @@ private fun BoothCard(
                             .clip(RoundedCornerShape(12.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.58f))
                             .pressScale()
-                            .clickable { editing = true }
+                            .combinedClickable(
+                                onClick = { editing = true },
+                                onLongClick = { if (!editing) requestDelete() }
+                            )
                             .padding(horizontal = 10.dp, vertical = 8.dp)
                     ) {
                         Text(
@@ -3055,6 +3159,19 @@ private fun BoothCard(
             }
         }
     }
+    }
+    if (showDeleteConfirm) {
+        MessageDialog(
+            title = "删除展台",
+            body = "确定删除「${item.displayCode} ${item.displayName}」吗？\n该展台的收藏、完成状态、时间和备注会一并删除，且不可恢复。",
+            confirmLabel = "删除",
+            dismissLabel = "取消",
+            onDismiss = { showDeleteConfirm = false },
+            onConfirm = {
+                showDeleteConfirm = false
+                onDelete()
+            }
+        )
     }
 }
 
@@ -3148,7 +3265,13 @@ private fun timePartsValid(hour: String, minute: String, allow2400: Boolean): Bo
 }
 
 @Composable
-private fun Capsule(text: String, color: Color, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
+private fun Capsule(
+    text: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    showDragHandle: Boolean = false
+) {
     Box(
         modifier = modifier
             .height(38.dp)
@@ -3158,14 +3281,27 @@ private fun Capsule(text: String, color: Color, modifier: Modifier = Modifier, o
             .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = text,
-            color = color,
-            fontFamily = CodeFont,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            if (showDragHandle) {
+                Icon(
+                    painterResource(R.drawable.ic_drag_indicator),
+                    contentDescription = "拖动排序",
+                    tint = color,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Text(
+                text = text,
+                color = color,
+                fontFamily = CodeFont,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

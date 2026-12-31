@@ -1,4 +1,4 @@
-# Deploy tocomic-suggestions server + run end-to-end verification.
+﻿# Deploy tocomic-suggestions server + run end-to-end verification.
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File server\deploy.ps1 -AdminUsername <username> -AdminPassword <password> [-SkipDeploy] [-DeployNginx] [-PublishApk <apk-path>] [-RunLocalAdminTests] [-Cleanup]
 # One-time HTTPS setup (requires DNS A record 269278.xyz -> 101.37.21.166 already resolving):
@@ -69,7 +69,7 @@ if ($DeployNginx) {
         (Join-Path $PSScriptRoot 'nginx-extension.conf') "${ServerUser}@${ServerHost}:/www/server/panel/vhost/nginx/extension/269278.xyz/security.conf"
     if ($LASTEXITCODE -ne 0) { Fail 'nginx scp failed' }
     ssh -i $SshKey -o BatchMode=yes -o StrictHostKeyChecking=accept-new ${ServerUser}@${ServerHost} `
-        '/etc/init.d/nginx reload'
+        '/www/server/nginx/sbin/nginx -t && /www/server/nginx/sbin/nginx -s reload'
     if ($LASTEXITCODE -ne 0) { Fail 'nginx reload failed' }
     Ok 'nginx reloaded'
 }
@@ -150,6 +150,34 @@ if ($RunLocalAdminTests) {
         $item = $after.suggestions | Where-Object { $_.id -eq $submit.suggestion.id }
         if ($null -eq $item -or $item.reply -ne 'E2E 回复') { Fail 'reply not visible from App side' }
         Ok 'reply visible from App side (reply E2E passed)'
+
+        Info 'mobile admin API E2E'
+        try {
+            Invoke-RestMethod -Uri "$PublicUrl/admin-mobile/suggestions" -TimeoutSec 20 | Out-Null
+            Fail 'unauthenticated mobile admin request should be 401'
+        } catch {
+            if ($_.Exception.Response.StatusCode.value__ -ne 401) {
+                Fail "expected mobile admin 401, got $($_.Exception.Response.StatusCode.value__)"
+            }
+        }
+        $mobileLogin = Invoke-JsonPost "$PublicUrl/admin-mobile/login" @{} (@{ username = $AdminUsername; password = $AdminPassword } | ConvertTo-Json)
+        if (-not $mobileLogin.ok -or -not $mobileLogin.token) { Fail 'mobile admin login failed' }
+        $mobileHeaders = @{ Authorization = "Bearer $($mobileLogin.token)" }
+        $mobileList = Invoke-RestMethod -Uri "$PublicUrl/admin-mobile/suggestions?page=1&limit=200" -Headers $mobileHeaders -TimeoutSec 30
+        if (-not $mobileList.ok) { Fail 'mobile admin list failed' }
+        $mobileReplyText = 'E2E 移动端回复'
+        $mobileReply = Invoke-JsonPost "$PublicUrl/admin-mobile/reply" $mobileHeaders (@{ id = $submit.suggestion.id; reply = $mobileReplyText } | ConvertTo-Json)
+        if (-not $mobileReply.ok) { Fail 'mobile admin reply failed' }
+        Invoke-JsonPost "$PublicUrl/admin-mobile/favorite" $mobileHeaders (@{ id = $submit.suggestion.id; favorite = $true } | ConvertTo-Json) | Out-Null
+        Invoke-JsonPost "$PublicUrl/admin-mobile/favorite" $mobileHeaders (@{ id = $submit.suggestion.id; favorite = $false } | ConvertTo-Json) | Out-Null
+        Invoke-JsonPost "$PublicUrl/admin-mobile/archive" $mobileHeaders (@{ id = $submit.suggestion.id; archived = $true } | ConvertTo-Json) | Out-Null
+        Invoke-JsonPost "$PublicUrl/admin-mobile/archive" $mobileHeaders (@{ id = $submit.suggestion.id; archived = $false } | ConvertTo-Json) | Out-Null
+        Start-Sleep -Seconds 2
+        $auth = Get-ClientSig $clientId
+        $afterMobile = Invoke-RestMethod -Uri "$publicApi/suggestions?clientId=$clientId&sig=$($auth.sig)&ts=$($auth.ts)" -TimeoutSec 20
+        $mobileItem = $afterMobile.suggestions | Where-Object { $_.id -eq $submit.suggestion.id }
+        if ($null -eq $mobileItem -or $mobileItem.reply -ne $mobileReplyText) { Fail 'mobile admin reply not visible from App side' }
+        Ok 'mobile admin API E2E passed (login -> list -> reply/favorite/archive -> App-visible reply)'
     } finally {
         Stop-Process -Id $adminProcess.Id -Force -ErrorAction SilentlyContinue
     }

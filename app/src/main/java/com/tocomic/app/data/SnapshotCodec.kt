@@ -166,6 +166,12 @@ object SnapshotCodec {
         return TripSnapshot(exportedStates, exportedCustomBooths, snapshot.booths, snapshot.hallMeta, snapshot.project)
     }
 
+    fun withoutBooth(snapshot: TripSnapshot, id: String): TripSnapshot = snapshot.copy(
+        states = snapshot.states - id,
+        customBooths = snapshot.customBooths.filterNot { it.id == id },
+        booths = snapshot.booths.filterNot { it.id == id }
+    )
+
     fun decode(raw: String): TripSnapshot {
         if (raw.isBlank()) return TripSnapshot()
         ensureJsonShape(raw)

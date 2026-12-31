@@ -58,3 +58,4 @@ sudo -u www node /opt/tocomic-suggestions/reply.js <suggestion-id> "developer re
 
 The receiver also exposes an authenticated admin API on port `37795` (`POST /admin/login`, `GET /admin/suggestions`, `POST /admin/reply|favorite|archive`). Credentials are stored in `/var/lib/tocomic-suggestions/admin-credentials.json` and are consumed by the local admin UI under `admin/`.
 
+For the private Android admin app, nginx exposes the same authenticated API under `https://269278.xyz/admin-mobile/` and proxies it to the loopback-only admin port. It uses the same admin credentials, bearer token and token-renewal header. Login attempts are limited per real client IP (10 per minute; five failures lock the IP for 15 minutes). No new credentials or database are created.

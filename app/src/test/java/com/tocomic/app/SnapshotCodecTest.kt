@@ -21,6 +21,28 @@ class SnapshotCodecTest {
         BoothState(note = note, planned = planned, planOrder = order, completed = planned)
 
     @Test
+    fun withoutBoothRemovesBoothAndItsStateOnly() {
+        val snapshot = TripSnapshot(
+            states = mapOf(
+                "A" to state(planned = true, note = "keep"),
+                "B" to state(planned = true, note = "drop")
+            ),
+            customBooths = listOf(
+                CustomBooth("A", "E3", "01", "保留"),
+                CustomBooth("B", "E3", "02", "删除", planned = true, note = "drop")
+            ),
+            hallMeta = mapOf("E3" to HallMeta("三号馆", ""))
+        )
+
+        val next = SnapshotCodec.withoutBooth(snapshot, "B")
+
+        assertEquals(setOf("A"), next.states.keys)
+        assertEquals(listOf("A"), next.customBooths.map { it.id })
+        assertEquals("keep", next.states.getValue("A").note)
+        assertEquals(snapshot.hallMeta, next.hallMeta)
+    }
+
+    @Test
     fun exportFilterKeepsFavoritesOnlyWhenRequested() {
         val snapshot = TripSnapshot(
             states = mapOf("A" to state(planned = true, order = 3)),
