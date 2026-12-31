@@ -10,3 +10,7 @@
 - 2：分享功能优化
 - 3：更多行程（出行住宿等）安排
 - 4：ios和harmonyOS的支持（较为困难）
+
+## 开源协议
+
+本项目使用 [MIT Non-Commercial License（MIT-NC）](LICENSE)：可自由使用、修改、分发，但禁止商业用途。
